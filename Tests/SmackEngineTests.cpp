@@ -5,6 +5,7 @@
 #include <numeric>
 #include <new>
 #include <ranges>
+#include <thread>
 #include <tuple>
 
 namespace {
@@ -672,4 +673,38 @@ TEST_CASE("SmackEngine pre-sum distortion avoids body-to-wire intermodulation cr
     });
     REQUIRE(signalEnergy > 1.0);
     REQUIRE(intermodError < signalEnergy * 0.01);
+}
+
+TEST_CASE("SmackEngine safely handles concurrent restoreLockedWav and process", "[core][engine][lock_in][realtime]") {
+    SmackEngine source;
+    source.prepare(48000.0);
+    EngineSettings settings;
+    source.renderLockedHitOffline(settings);
+    const auto bankBytes = source.wavCache().toBankWavBytes();
+    REQUIRE(bankBytes.size() > 44);
+
+    SmackEngine engine;
+    engine.prepare(48000.0);
+    settings.lockIn = true;
+    std::array<float, 256> left{}, right{};
+    float* channels[2] = { left.data(), right.data() };
+    const std::array<MidiTrigger, 1> trigger{{
+        { .sampleOffset = 0, .noteNumber = 69, .velocity = 1.0f, .audition = false }
+    }};
+
+    std::atomic<bool> stop{ false };
+    std::thread audioThread([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            std::fill(left.begin(), left.end(), 0.0f);
+            std::fill(right.begin(), right.end(), 0.0f);
+            engine.process(settings, Transport{}, trigger, channels, 2, static_cast<int>(left.size()));
+        }
+    });
+
+    for (int i = 0; i < 20; ++i)
+        REQUIRE(engine.restoreLockedWav(bankBytes, VoiceMode::DanceSnare));
+
+    stop.store(true, std::memory_order_relaxed);
+    audioThread.join();
+    REQUIRE(engine.isSmackLocked());
 }

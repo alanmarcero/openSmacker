@@ -386,7 +386,8 @@ void SmackSynth::trigger(const SmackSynthSettings& settings, float velocity, int
         { 1.62f, 2.42f, 3.14f }, { 1.51f, 2.02f, 2.74f },
         { 2.00f, 2.71f, 4.09f }, { 1.86f, 2.85f, 4.18f }
     }};
-    baseModeRatios_ = settings.articulatedModes ? struckModes[static_cast<size_t>(settings.voiceMode)] : originalRatios;
+    const auto modeIndex = static_cast<size_t>(std::clamp(static_cast<int>(settings.voiceMode), 0, static_cast<int>(struckModes.size()) - 1));
+    baseModeRatios_ = settings.articulatedModes ? struckModes[modeIndex] : originalRatios;
     strikeBrightness_ = std::lerp(0.38f, 1.0f, bodyVelocity_);
     wireVelocity_ = std::lerp(1.0f, normalizedVelocity, std::clamp(settings.wireVelocityDepth, 0.0f, 1.0f));
     transientVelocity_ = std::lerp(1.0f, normalizedVelocity, std::clamp(settings.transientVelocityDepth, 0.0f, 1.0f));

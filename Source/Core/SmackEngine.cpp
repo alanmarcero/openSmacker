@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <thread>
 
 namespace opensmacker::core {
 
@@ -229,7 +230,7 @@ std::vector<uint8_t> SmackWavCache::toBankWavBytes() const {
 
 bool SmackWavCache::fromWavBytes(const std::vector<uint8_t>& wavBytes) {
     clear();
-    if (wavBytes.size() < 44) {
+    if (wavBytes.size() < 44 || wavBytes.size() > kMaxWavBytes) {
         return false;
     }
 
@@ -278,6 +279,8 @@ bool SmackWavCache::fromWavBytes(const std::vector<uint8_t>& wavBytes) {
     if (bytesPerFrame == 0 || dataSize % bytesPerFrame != 0)
         return false;
     const size_t numFrames = dataSize / bytesPerFrame;
+    if (numFrames == 0 || numFrames > kMaxWavFrames)
+        return false;
 
     for (auto& voice : voices_) {
         voice.left.resize(numFrames);
@@ -323,10 +326,16 @@ bool SmackWavCache::fromWavBytes(const std::vector<uint8_t>& wavBytes) {
         }
     }
 
-    if (numFrames == 0)
-        return false;
     isLocked_ = true;
     return true;
+}
+
+void SmackEngine::acquireCacheLock() const noexcept {
+    bool idle = false;
+    while (!cacheBusy_.compare_exchange_weak(idle, true, std::memory_order_acquire)) {
+        idle = false;
+        std::this_thread::yield();
+    }
 }
 
 void SmackEngine::prepare(double sampleRate) {
@@ -342,7 +351,9 @@ void SmackEngine::prepare(double sampleRate) {
     compressor_.prepare(sampleRate_);
     limiter_.prepare(sampleRate_);
 
+    acquireCacheLock();
     wavCache_.reserveFrames(static_cast<size_t>(std::ceil(sampleRate_ * 4.0)));
+    cacheBusy_.store(false, std::memory_order_release);
     resizeVoiceBuffers(reverseSource_, static_cast<size_t>(sampleRate_ * 2.0));
     const size_t maxEchoSamples = std::max<size_t>(16, static_cast<size_t>(sampleRate_ * 2.0));
     echoBufferL_.assign(maxEchoSamples, 0.0f);
@@ -392,45 +403,53 @@ void SmackEngine::reset() noexcept {
 }
 
 void SmackEngine::lockCurrentSmack(const EngineSettings& settings) {
-    beginLockCapture(settings);
+    acquireCacheLock();
+    beginLockCapture(settings, true);
     previousLockState_ = settings.lockIn;
+    cacheBusy_.store(false, std::memory_order_release);
 }
 
 void SmackEngine::renderLockedHitOffline(const EngineSettings& settings) {
     auto captureSettings = settings;
     captureSettings.lockIn = true;
     captureSettings.synth.fullAdsrEnabled = false;
-    beginLockCapture(captureSettings);
+    acquireCacheLock();
+    beginLockCapture(captureSettings, true);
     previousLockState_ = true;
     int guard = 0;
     while (lockCaptureActive_ && guard++ < 100000)
         (void) advanceLockCapture(4096);
+    cacheBusy_.store(false, std::memory_order_release);
 }
 
-void SmackEngine::beginLockCapture(const EngineSettings& settings) {
+void SmackEngine::beginLockCapture(const EngineSettings& settings, bool allowAllocate) {
     captureSettings_ = settings;
     captureVoiceIndex_ = 0;
     captureVoiceStarted_ = false;
     lockCaptureActive_ = true;
-    wavCache_.reserveFrames(static_cast<size_t>(std::ceil(sampleRate_ * 4.0)));
+    if (allowAllocate)
+        wavCache_.reserveFrames(static_cast<size_t>(std::ceil(sampleRate_ * 4.0)));
     wavCache_.beginCapture();
+    lockedState_.store(false, std::memory_order_release);
 }
 
 uint32_t SmackEngine::advanceLockCapture(uint32_t sampleBudget) noexcept {
     uint32_t rendered = 0;
     while (lockCaptureActive_ && rendered < sampleBudget) {
         if (captureVoiceIndex_ >= 4) {
-            bool idle = false;
-            if (!cacheBusy_.compare_exchange_strong(idle, true, std::memory_order_acquire))
-                break;
-            (void) wavCache_.finishCapture(sampleRate_, captureSettings_.synth.voiceMode);
-            cacheBusy_.store(false, std::memory_order_release);
+            const bool ok = wavCache_.finishCapture(sampleRate_, captureSettings_.synth.voiceMode);
+            lockedState_.store(ok, std::memory_order_release);
             lockCaptureActive_ = false;
             captureVoiceStarted_ = false;
             break;
         }
 
         auto& voice = wavCache_.writableVoice(static_cast<size_t>(captureVoiceIndex_));
+        if (voice.left.size() >= voice.left.capacity()) {
+            ++captureVoiceIndex_;
+            captureVoiceStarted_ = false;
+            continue;
+        }
         if (!captureVoiceStarted_) {
             auto voiceSettings = captureSettings_.synth;
             voiceSettings.voiceMode = static_cast<VoiceMode>(captureVoiceIndex_);
@@ -518,7 +537,8 @@ uint32_t SmackEngine::advanceLockCapture(uint32_t sampleBudget) noexcept {
     }
 
     if (lockCaptureActive_ && captureVoiceIndex_ >= 4) {
-        (void) wavCache_.finishCapture(sampleRate_, captureSettings_.synth.voiceMode);
+        const bool ok = wavCache_.finishCapture(sampleRate_, captureSettings_.synth.voiceMode);
+        lockedState_.store(ok, std::memory_order_release);
         lockCaptureActive_ = false;
         captureVoiceStarted_ = false;
     }
@@ -574,18 +594,18 @@ uint32_t SmackEngine::advanceReversePreparation(uint32_t sampleBudget) noexcept 
     return rendered;
 }
 
-void SmackEngine::unlockSmack() noexcept {
-    // The editor is copying the hit. The next block retries the unlock.
-    bool idle = false;
-    if (!cacheBusy_.compare_exchange_strong(idle, true, std::memory_order_acquire)) {
-        previousLockState_ = true;
-        return;
-    }
+void SmackEngine::unlockSmackLocked() noexcept {
     wavCache_.clear();
-    cacheBusy_.store(false, std::memory_order_release);
+    lockedState_.store(false, std::memory_order_release);
     lockCaptureActive_ = false;
     captureVoiceStarted_ = false;
     previousLockState_ = false;
+}
+
+void SmackEngine::unlockSmack() noexcept {
+    acquireCacheLock();
+    unlockSmackLocked();
+    cacheBusy_.store(false, std::memory_order_release);
 }
 
 bool SmackEngine::copyStoredVoice(VoiceMode mode, std::vector<float>& left, std::vector<float>& right, double& sampleRate) const {
@@ -603,14 +623,28 @@ bool SmackEngine::copyStoredVoice(VoiceMode mode, std::vector<float>& left, std:
 }
 
 bool SmackEngine::restoreLockedWav(const std::vector<uint8_t>& wavBytes, VoiceMode primaryVoice) {
-    lockCaptureActive_ = false;
-    captureVoiceStarted_ = false;
-    previousLockState_ = wavCache_.fromWavBytes(wavBytes);
-    if (previousLockState_) {
-        wavCache_.setPrimaryVoice(primaryVoice);
-        wavCache_.reserveFrames(static_cast<size_t>(std::ceil(sampleRate_ * 2.5)));
+    SmackWavCache parsed;
+    const bool ok = parsed.fromWavBytes(wavBytes);
+    if (!ok) {
+        acquireCacheLock();
+        unlockSmackLocked();
+        cacheBusy_.store(false, std::memory_order_release);
+        return false;
     }
-    return previousLockState_;
+    parsed.setPrimaryVoice(primaryVoice);
+    parsed.reserveFrames(static_cast<size_t>(std::ceil(sampleRate_ * 4.0)));
+    SmackWavCache discarded;
+    {
+        acquireCacheLock();
+        lockCaptureActive_ = false;
+        captureVoiceStarted_ = false;
+        previousLockState_ = true;
+        discarded = std::move(wavCache_);
+        wavCache_ = std::move(parsed);
+        lockedState_.store(true, std::memory_order_release);
+        cacheBusy_.store(false, std::memory_order_release);
+    }
+    return true;
 }
 
 void SmackEngine::triggerSmack(
@@ -623,7 +657,8 @@ void SmackEngine::triggerSmack(
     bool audition,
     int noteNumber,
     int channel,
-    bool oneShot) noexcept {
+    bool oneShot,
+    bool canUseWavCache) noexcept {
     activeVoiceMode_ = settings.synth.voiceMode;
     lastTrigger_ = { std::clamp(noteNumber, 0, 127), static_cast<int>(activeVoiceMode_), velocity, audition };
 
@@ -644,7 +679,7 @@ void SmackEngine::triggerSmack(
     if (engageReverse && settings.effects.reverseMode != ReverseSyncMode::Off) {
         reverseDuration_ = computeSyncedReverseSamples(settings.effects.reverseMode, samplePpq, bpm, beatsPerBar, sampleRate_);
             reverseDuration_ = std::min(reverseDuration_, static_cast<int>(reverseSource_.left.capacity()));
-        if (wavCache_.isLocked() && !settings.synth.fullAdsrEnabled) {
+        if (canUseWavCache && wavCache_.isLocked() && !settings.synth.fullAdsrEnabled) {
             const auto& cachedVoice = wavCache_.voice(activeVoiceMode_);
             reverseSourceFrames_ = static_cast<int>(std::min<double>(cachedVoice.left.size(),
                 std::ceil(static_cast<double>(reverseDuration_) * wavCache_.sampleRate() / sampleRate_)));
@@ -657,7 +692,7 @@ void SmackEngine::triggerSmack(
         }
     }
 
-    if (wavCache_.isLocked() && !settings.synth.fullAdsrEnabled) {
+    if (canUseWavCache && wavCache_.isLocked() && !settings.synth.fullAdsrEnabled) {
         wavPlayPosition_ = 0.0;
         wavVelocity_ = std::clamp(std::isfinite(velocity) ? velocity : 1.0f, 0.0f, 1.0f);
     } else {
@@ -679,18 +714,32 @@ void SmackEngine::process(
     if (settings.bypass || numChannels < 2 || channels == nullptr || numSamples <= 0) {
         return;
     }
+    struct CacheTryLock {
+        std::atomic<bool>& busy;
+        bool locked = false;
+        explicit CacheTryLock(std::atomic<bool>& flag) noexcept : busy(flag) {
+            bool idle = false;
+            locked = busy.compare_exchange_strong(idle, true, std::memory_order_acquire);
+        }
+        ~CacheTryLock() {
+            if (locked)
+                busy.store(false, std::memory_order_release);
+        }
+    };
+    const CacheTryLock cacheLock(cacheBusy_);
     lastReverseRenderSamples_ = 0;
     lastCallbackPreparationSamples_ = 0;
 
-    if (settings.lockIn != previousLockState_) {
+    if (cacheLock.locked && settings.lockIn != previousLockState_) {
         previousLockState_ = settings.lockIn;
         if (settings.lockIn && !wavCache_.isLocked()) {
-            beginLockCapture(settings);
+            beginLockCapture(settings, false);
         } else if (!settings.lockIn && wavCache_.isLocked()) {
-            unlockSmack();
+            unlockSmackLocked();
         } else if (!settings.lockIn) {
             lockCaptureActive_ = false;
             wavCache_.clear();
+            lockedState_.store(false, std::memory_order_release);
         }
     }
 
@@ -700,7 +749,7 @@ void SmackEngine::process(
     const double bpm = std::clamp(std::isfinite(transport.bpm) ? transport.bpm : 138.0, 20.0, 400.0);
     const double ppqPerSample = (bpm / 60.0) / sampleRate_;
     const double beatsPerBar = std::clamp(std::isfinite(transport.beatsPerBar) ? transport.beatsPerBar : 4.0, 1.0, 32.0);
-    const bool useWavCache = wavCache_.isLocked() && !settings.synth.fullAdsrEnabled;
+    const bool useWavCache = cacheLock.locked && wavCache_.isLocked() && !settings.synth.fullAdsrEnabled;
 
     int triggerIdx = 0;
     int noteOffIdx = 0;
@@ -768,7 +817,7 @@ void SmackEngine::process(
             }
             triggerSmack(settings, ppq, bpm, beatsPerBar,
                 std::clamp(std::isfinite(trig.velocity) ? trig.velocity : 1.0f, 0.0f, 1.0f), semitoneOffset,
-                trig.audition, trig.noteNumber, trig.channel, trig.audition);
+                trig.audition, trig.noteNumber, trig.channel, trig.audition, cacheLock.locked);
         }
 
         if (settings.rollEnabled && transport.isPlaying) {
@@ -791,7 +840,7 @@ void SmackEngine::process(
                         ? std::clamp(settings.rollAccentVelocity, 0.0f, 1.0f)
                         : std::clamp(settings.rollVelocity, 0.0f, 1.0f);
                     triggerSmack(settings, ppq, bpm, beatsPerBar, velocity, 0, false,
-                        settings.rollNote, 1, true);
+                        settings.rollNote, 1, true, cacheLock.locked);
                 }
             }
         } else {
@@ -880,6 +929,7 @@ void SmackEngine::process(
             float reverseWireL = 0.0f, reverseWireR = 0.0f;
             float reverseTransientL = 0.0f, reverseTransientR = 0.0f;
             if (reverseUsesCache_) {
+                if (cacheLock.locked && wavCache_.isLocked()) {
                 const auto& cachedVoice = wavCache_.voice(activeVoiceMode_);
                 const double ratio = wavCache_.sampleRate() / sampleRate_;
                 const double position = static_cast<double>(reverseSourceFrames_ - 1)
@@ -924,6 +974,7 @@ void SmackEngine::process(
                         else if (layer == 1) { reverseWireL = outL; reverseWireR = outR; }
                         else { reverseTransientL = outL; reverseTransientR = outR; }
                     }
+                }
                 }
             } else if (reversePlayHead_ < reverseSourceFrames_) {
                 const size_t reverseIndex = static_cast<size_t>(reverseSourceFrames_ - 1 - reversePlayHead_);
@@ -1036,13 +1087,14 @@ void SmackEngine::process(
     currentBeatPhase_ = static_cast<float>(std::fmod(std::fmod(ppq, 1.0) + 1.0, 1.0));
 
     uint32_t remainingPreparation = kMaxPreparationSamplesPerCallback;
-    if (lockCaptureActive_ && reversePreparationActive_) {
+    const bool advanceCapture = cacheLock.locked && lockCaptureActive_;
+    if (advanceCapture && reversePreparationActive_) {
         const uint32_t captureBudget = remainingPreparation / 2;
         const uint32_t captured = advanceLockCapture(captureBudget);
         remainingPreparation -= captured;
         const uint32_t reversed = advanceReversePreparation(remainingPreparation);
         remainingPreparation -= reversed;
-    } else if (lockCaptureActive_) {
+    } else if (advanceCapture) {
         const uint32_t captured = advanceLockCapture(remainingPreparation);
         remainingPreparation -= captured;
     } else if (reversePreparationActive_) {

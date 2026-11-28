@@ -460,14 +460,15 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
             const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
             auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
             menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&freqReadout_),
-                [this, minMidi, maxMidi](int itemId) {
+                [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi](int itemId) {
+                    if (safe == nullptr) return;
                     const auto midi = suite::eq::midiFromNoteItem(itemId, 1, minMidi, maxMidi);
-                    if (!midi || freqAttachment_ == nullptr) return;
+                    if (!midi || safe->freqAttachment_ == nullptr) return;
                     const float hz = suite::eq::noteToHz(*midi);
-                    freqHz_ = hz;
-                    freqAttachment_->setValueAsCompleteGesture(hz);
-                    updateFreqReadout();
-                    repaint();
+                    safe->freqHz_ = hz;
+                    safe->freqAttachment_->setValueAsCompleteGesture(hz);
+                    safe->updateFreqReadout();
+                    safe->repaint();
                 });
         }
         return;

@@ -89,7 +89,7 @@ OpenSmackerEditor::OpenSmackerEditor(OpenSmackerProcessor& processorToEdit)
     std::ranges::for_each(titles, [](const auto& entry) { entry.first->setTitle(entry.second); });
     presetBox_.onChange = [this] { chooseProgram(presetBox_.getSelectedId() - 1); };
     presetBox_.onPopupMenu = [this](const juce::MouseEvent& event) {
-        opensmacker::ui::showParameterLockMenu(processor_, params::kPreset, event.getScreenPosition(),
+        opensmacker::ui::showParameterLockMenu(processor_, presetBox_, params::kPreset, event.getScreenPosition(),
                                                [this] { syncLockBadges(); });
     };
     prevPresetBtn_.onClick = [this] { chooseProgram((processor_.getCurrentProgram() + processor_.getNumPrograms() - 1) % processor_.getNumPrograms()); };
@@ -114,7 +114,7 @@ OpenSmackerEditor::OpenSmackerEditor(OpenSmackerProcessor& processorToEdit)
         auto badge = std::make_unique<opensmacker::ui::PadlockBadge>(
             opensmacker::theme::kApricot, [this, paramId](const juce::MouseEvent& event) {
                 if (event.mods.isPopupMenu()) {
-                    opensmacker::ui::showParameterLockMenu(processor_, paramId, event.getScreenPosition(),
+                    opensmacker::ui::showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(),
                                                            [this] { syncLockBadges(); });
                     return;
                 }

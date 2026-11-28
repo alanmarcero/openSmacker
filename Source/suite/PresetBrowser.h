@@ -21,6 +21,7 @@ public:
                   std::function<void(const juce::String& name, const juce::String& xml)> loadUser,
                   std::function<bool(const juce::String& name)> saveUser,
                   Style style = {});
+    ~PresetBrowser() override;
 
     void paint(juce::Graphics& g) override;
     void resized() override;

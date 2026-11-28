@@ -9,8 +9,9 @@
 
 namespace opensmacker::ui {
 
-void showParameterLockMenu(OpenSmackerProcessor& processor, const juce::String& paramId,
-                           juce::Point<int> screenPos, std::function<void()> onChanged) {
+void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& target,
+                           const juce::String& paramId, juce::Point<int> screenPos,
+                           std::function<void()> onChanged) {
     auto* param = processor.parameters.getParameter(paramId);
     if (param == nullptr)
         return;
@@ -24,8 +25,11 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, const juce::String& 
         menu.addItem(2, "Unlock all parameters");
     }
 
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
-                       [&processor, paramId, locked, changedCallback = std::move(onChanged)](int result) {
+    juce::Component::SafePointer<juce::Component> safeTarget(&target);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
+                       [safeTarget, &processor, paramId, locked, changedCallback = std::move(onChanged)](int result) {
+                           if (safeTarget == nullptr)
+                               return;
                            if (result == 1)
                                processor.setParamLocked(paramId, !locked);
                            else if (result == 2)
@@ -160,12 +164,12 @@ SmackerStagePanel::SmackerStagePanel(OpenSmackerProcessor& processor)
     unfreeze_.setTooltip("Turn off Freeze hit so the synth plays live again.");
     unfreeze_.onClick = [this] { freeze_.setValueAsCompleteGesture(0.0f); };
     unfreeze_.onPopupMenu = [this](const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
+        showParameterLockMenu(processor_, unfreeze_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
     };
     addChildComponent(unfreeze_);
     unfreezeLockBadge_ = std::make_unique<PadlockBadge>(theme::kApricot, [this](const juce::MouseEvent& event) {
         if (event.mods.isPopupMenu()) {
-            showParameterLockMenu(processor_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
+            showParameterLockMenu(processor_, *unfreezeLockBadge_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
             return;
         }
         processor_.setParamLocked(params::kLockIn, false);
@@ -455,7 +459,7 @@ void ParameterCard::syncLockButton() {
 std::unique_ptr<PadlockBadge> ParameterCard::makeLockBadge(const juce::String& paramId, juce::Colour accent) {
     auto badge = std::make_unique<PadlockBadge>(accent, [this, paramId](const juce::MouseEvent& event) {
         if (event.mods.isPopupMenu()) {
-            showParameterLockMenu(processor_, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
+            showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
             return;
         }
         processor_.setParamLocked(paramId, false);
@@ -515,7 +519,7 @@ void ParameterCard::addParameter(const juce::String& id, const juce::String& tit
     std::unique_ptr<juce::Component> component;
     auto& state = processor_.parameters;
     auto popup = [this, id](const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, id, event.getScreenPosition(), [this] { syncLockBadges(); });
+        showParameterLockMenu(processor_, *this, id, event.getScreenPosition(), [this] { syncLockBadges(); });
     };
     if (auto* parameter = state.getParameter(id); dynamic_cast<juce::AudioParameterChoice*>(parameter) != nullptr || id == params::kAmpEnabled) {
         auto choice = std::make_unique<Choice>(state, id, title, accent_);
@@ -545,7 +549,7 @@ void ParameterCard::addDualEq(const juce::String& freqId, const juce::String& db
                               const juce::String& title, juce::Colour freqAccent, const juce::String& tip) {
     auto knob = std::make_unique<DualEqKnob>(processor_.parameters, freqId, dbId, title, accent_, freqAccent);
     knob->setOnPopupMenu([this](const juce::String& paramId, const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
+        showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
     });
     setTooltipDeep(*knob, tip);
     addAndMakeVisible(*knob);

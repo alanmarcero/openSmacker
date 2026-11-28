@@ -395,11 +395,16 @@ void OpenSmackerProcessor::applySoundState(const juce::ValueTree& incoming, bool
     if (!restoreWav)
         return;
     if (hadWav) {
-        juce::MemoryBlock block;
-        block.fromBase64Encoding(wavProperty);
-        const auto* bytePtr = static_cast<const uint8_t*>(block.getData());
-        std::vector<uint8_t> wavBytes(bytePtr, bytePtr + block.getSize());
-        const bool restored = engine_.restoreLockedWav(wavBytes, currentSettings().synth.voiceMode);
+        constexpr int kMaxBase64Chars = static_cast<int>((opensmacker::core::SmackWavCache::kMaxWavBytes / 3u + 1u) * 4u + 1024u);
+        bool restored = false;
+        if (wavProperty.length() <= kMaxBase64Chars) {
+            juce::MemoryBlock block;
+            if (block.fromBase64Encoding(wavProperty) && block.getSize() <= opensmacker::core::SmackWavCache::kMaxWavBytes) {
+                const auto* bytePtr = static_cast<const uint8_t*>(block.getData());
+                std::vector<uint8_t> wavBytes(bytePtr, bytePtr + block.getSize());
+                restored = engine_.restoreLockedWav(wavBytes, currentSettings().synth.voiceMode);
+            }
+        }
         displayLockedIn.store(restored);
     } else {
         engine_.unlockSmack();

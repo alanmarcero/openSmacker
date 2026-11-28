@@ -139,6 +139,10 @@ void PresetBrowser::resized() {
     list_.setBounds(area);
 }
 
+PresetBrowser::~PresetBrowser() {
+    list_.setModel(nullptr);
+}
+
 int PresetBrowser::getNumRows() { return static_cast<int>(visible_.size()); }
 
 void PresetBrowser::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) {

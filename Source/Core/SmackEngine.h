@@ -109,6 +109,9 @@ struct EngineSettings {
 
 class SmackWavCache {
 public:
+    static constexpr size_t kMaxWavBytes = 200u * 1024u * 1024u;
+    static constexpr size_t kMaxWavFrames = 384000u * 8u;
+
     void clear() noexcept;
     void capture(const std::vector<float>& left, const std::vector<float>& right, double sampleRate);
     [[nodiscard]] bool isLocked() const noexcept { return isLocked_; }
@@ -167,7 +170,7 @@ public:
     bool restoreLockedWav(const std::vector<uint8_t>& wavBytes,
         VoiceMode primaryVoice = VoiceMode::DanceSnare);
 
-    [[nodiscard]] bool isSmackLocked() const noexcept { return wavCache_.isLocked(); }
+    [[nodiscard]] bool isSmackLocked() const noexcept { return lockedState_.load(std::memory_order_acquire); }
     [[nodiscard]] const SmackWavCache& wavCache() const noexcept { return wavCache_; }
     // For the editor thread. Returns false when no hit is stored or the audio thread holds the cache.
     bool copyStoredVoice(VoiceMode mode, std::vector<float>& left, std::vector<float>& right, double& sampleRate) const;
@@ -196,8 +199,11 @@ private:
         bool audition,
         int noteNumber,
         int channel,
-        bool oneShot = false) noexcept;
-    void beginLockCapture(const EngineSettings& settings);
+        bool oneShot = false,
+        bool canUseWavCache = true) noexcept;
+    void beginLockCapture(const EngineSettings& settings, bool allowAllocate = false);
+    void acquireCacheLock() const noexcept;
+    void unlockSmackLocked() noexcept;
     [[nodiscard]] uint32_t advanceLockCapture(uint32_t sampleBudget) noexcept;
     [[nodiscard]] uint32_t advanceReversePreparation(uint32_t sampleBudget) noexcept;
     void startReversePreparation(const SmackSynthSettings& triggerSettings, float velocity,
@@ -222,7 +228,8 @@ private:
     size_t echoWriteIndex_ = 0;
 
     SmackWavCache wavCache_;
-    // copyStoredVoice holds it while it copies. The audio thread holds it to finish a capture or clear a stored hit.
+    std::atomic<bool> lockedState_{ false };
+    // copyStoredVoice, restoreLockedWav, unlockSmack, and process synchronize wavCache_ via cacheBusy_.
     mutable std::atomic<bool> cacheBusy_{ false };
     LastTrigger lastTrigger_{};
     double wavPlayPosition_ = -1.0;

@@ -2,9 +2,18 @@
 
 namespace suite {
 namespace {
+constexpr int kMaxSlotXmlChars = 280 * 1024 * 1024;
+
 juce::ValueTree treeFromXml(const juce::String& text) {
-    if (auto xml = juce::parseXML(text))
-        return juce::ValueTree::fromXml(*xml);
+    if (text.length() > kMaxSlotXmlChars)
+        return {};
+    if (auto xml = juce::parseXML(text)) {
+        auto tree = juce::ValueTree::fromXml(*xml);
+        tree.removeProperty("abSlot0", nullptr);
+        tree.removeProperty("abSlot1", nullptr);
+        tree.removeProperty("abActive", nullptr);
+        return tree;
+    }
     return {};
 }
 }
