@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.8.6
+
+- Synchronizes locked WAV cache access across audio and UI threads and avoids audio-thread capture allocations.
+- Caps locked WAV / A/B slot decoding size, clamps voice-mode indexing, and guards async UI menus and list models against lifetime races.
+
 ## v2.8.5
 
 - Lengthens snare, tom, and bell tails so they ring instead of cracking like rim shots. Rims stay short.
