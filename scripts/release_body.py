@@ -93,16 +93,16 @@ def clean_message(message):
     return "\n".join(lines).strip()
 
 
-def tag_message(root, tag):
-    message = clean_message(git(root, "for-each-ref", f"refs/tags/{tag}", "--format=%(contents)"))
+def tag_message(root, ref):
+    message = clean_message(git(root, "for-each-ref", ref, "--format=%(contents)"))
     if message:
         return message
-    return clean_message(git(root, "log", "-1", "--format=%B", tag))
+    return clean_message(git(root, "log", "-1", "--format=%B", "--end-of-options", ref))
 
 
-def previous_tag(root, tag):
+def previous_tag(root, ref):
     result = subprocess.run(
-        ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+        ["git", "describe", "--tags", "--abbrev=0", "--end-of-options", f"{ref}^"],
         cwd=root,
         text=True,
         capture_output=True,
@@ -123,11 +123,11 @@ def release_body(notes, repo, tag, previous):
     return "\n\n".join(parts) + "\n"
 
 
-def build(root, repo, tag):
-    notes = changelog_notes(root, tag) or tag_message(root, tag)
+def build(root, repo, tag, ref):
+    notes = changelog_notes(root, tag) or tag_message(root, ref)
     if not notes:
         raise RuntimeError(f"no CHANGELOG section or tag message for {tag}")
-    return release_body(notes, repo, tag, previous_tag(root, tag))
+    return release_body(notes, repo, tag, previous_tag(root, ref))
 
 
 def parse_args(argv):
@@ -143,10 +143,13 @@ def main(argv):
     args = parse_args(argv)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         raise SystemExit(f"unexpected repository name: {args.repo}")
-    if not re.fullmatch(r"[\w.+-]+", args.tag):
-        raise SystemExit(f"unexpected tag name: {args.tag}")
+    if re.fullmatch(r"v\d+\.\d+\.\d+", args.tag) is None:
+        raise SystemExit(f"unsupported release tag: {args.tag}")
+    root = Path(args.root).resolve()
+    ref = f"refs/tags/{args.tag}"
     try:
-        body = build(Path(args.root).resolve(), args.repo, args.tag)
+        git(root, "rev-parse", "--verify", "--end-of-options", ref)
+        body = build(root, args.repo, args.tag, ref)
     except RuntimeError as error:
         raise SystemExit(str(error)) from error
     Path(args.output).write_text(body, encoding="utf-8")
