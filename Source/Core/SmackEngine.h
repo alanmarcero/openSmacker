@@ -269,7 +269,6 @@ private:
     VoiceMode activeVoiceMode_ = VoiceMode::DanceSnare;
     int64_t lastRollStep_ = 0;
     bool hasRollStep_ = false;
-    uint32_t rollRandomState_ = 0x8f31a2c7U;
 
     float currentPeak_ = 0.0f;
     float currentBeatPhase_ = 0.0f;

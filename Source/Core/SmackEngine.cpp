@@ -13,6 +13,15 @@ namespace {
     return std::pow(10.0f, db / 20.0f);
 }
 
+[[nodiscard]] double rollChanceAtStep(int64_t step) noexcept {
+    // SplitMix64 spreads adjacent steps across the probability range.
+    uint64_t hash = static_cast<uint64_t>(step) + 0x9e3779b97f4a7c15ULL;
+    hash = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    hash = (hash ^ (hash >> 27)) * 0x94d049bb133111ebULL;
+    hash ^= hash >> 31;
+    return static_cast<double>(hash >> 32) / 4294967296.0;
+}
+
 void writeUint16LE(std::vector<uint8_t>& buf, uint16_t v) {
     buf.push_back(static_cast<uint8_t>(v & 0xff));
     buf.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
@@ -743,13 +752,19 @@ void SmackEngine::process(
         }
     }
 
-    double ppq = transport.ppqPosition.value_or(fallbackPpq_);
-    if (!std::isfinite(ppq))
-        ppq = fallbackPpq_;
+    const bool hasHostPosition = transport.ppqPosition && std::isfinite(*transport.ppqPosition);
+    double ppq = hasHostPosition ? *transport.ppqPosition : fallbackPpq_;
     const double bpm = std::clamp(std::isfinite(transport.bpm) ? transport.bpm : 138.0, 20.0, 400.0);
     const double ppqPerSample = (bpm / 60.0) / sampleRate_;
     const double beatsPerBar = std::clamp(std::isfinite(transport.beatsPerBar) ? transport.beatsPerBar : 4.0, 1.0, 32.0);
     const bool useWavCache = cacheLock.locked && wavCache_.isLocked() && !settings.synth.fullAdsrEnabled;
+
+    const int subdivision = settings.rollSubdivision == 8 || settings.rollSubdivision == 32
+        ? settings.rollSubdivision : 16;
+    const double stepBeats = 4.0 / static_cast<double>(subdivision);
+    const double rollGridTolerance = hasHostPosition ? ppqPerSample * 0.5 : 0.0;
+    if (hasHostPosition && std::abs(ppq - fallbackPpq_) > 2.0 * ppqPerSample)
+        hasRollStep_ = false;
 
     int triggerIdx = 0;
     int noteOffIdx = 0;
@@ -821,19 +836,13 @@ void SmackEngine::process(
         }
 
         if (settings.rollEnabled && transport.isPlaying) {
-            const int subdivision = settings.rollSubdivision == 8 || settings.rollSubdivision == 16 || settings.rollSubdivision == 32
-                ? settings.rollSubdivision : 16;
-            const double stepBeats = 4.0 / static_cast<double>(subdivision);
-            const double rawStep = std::floor(ppq / stepBeats);
+            const double rawStep = std::floor((ppq + rollGridTolerance) / stepBeats);
             const int64_t step = static_cast<int64_t>(std::clamp(rawStep, -9.0e15, 9.0e15));
-            if (!hasRollStep_ || step != lastRollStep_) {
+            const bool onGrid = !hasHostPosition || ppq <= rawStep * stepBeats + rollGridTolerance + 1.0e-9;
+            if (onGrid && (!hasRollStep_ || step != lastRollStep_)) {
                 lastRollStep_ = step;
                 hasRollStep_ = true;
-                rollRandomState_ ^= rollRandomState_ << 13;
-                rollRandomState_ ^= rollRandomState_ >> 17;
-                rollRandomState_ ^= rollRandomState_ << 5;
-                const float chance = static_cast<float>(rollRandomState_) / static_cast<float>(std::numeric_limits<uint32_t>::max());
-                if (chance <= std::clamp(settings.rollProbability, 0.0f, 1.0f)) {
+                if (rollChanceAtStep(step) < std::clamp(settings.rollProbability, 0.0f, 1.0f)) {
                     const int accentEvery = std::clamp(settings.rollAccentEvery, 1, 16);
                     const int accentStep = static_cast<int>((step % accentEvery + accentEvery) % accentEvery);
                     const float velocity = accentStep == 0

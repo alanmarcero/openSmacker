@@ -329,6 +329,65 @@ TEST_CASE("SmackEngine accents host-synced roll steps with the configured veloci
     REQUIRE(rollPeakAtPpq(0.0) > rollPeakAtPpq(0.5) * 2.0f);
 }
 
+TEST_CASE("SmackEngine repeats roll probability decisions at the same host steps", "[core][engine][roll]") {
+    SmackEngine engine;
+    engine.prepare(48000.0);
+    EngineSettings settings;
+    settings.rollEnabled = true;
+    settings.rollSubdivision = 16;
+    settings.rollProbability = 0.5f;
+    Transport transport;
+    transport.bpm = 120.0;
+    std::array<float, 1> left{}, right{};
+    float* channels[]{left.data(), right.data()};
+    const auto playBar = [&] {
+        std::array<bool, 16> hits{};
+        for (size_t index = 0; index < hits.size(); ++index) {
+            transport.ppqPosition = 348.0 + index * 0.25;
+            const auto previousHits = engine.triggerSerial();
+            engine.process(settings, transport, {}, channels, 2, 1);
+            hits[index] = engine.triggerSerial() != previousHits;
+        }
+        return hits;
+    };
+    const auto firstPass = playBar();
+    REQUIRE(std::count(firstPass.begin(), firstPass.end(), true) > 0);
+    REQUIRE(std::count(firstPass.begin(), firstPass.end(), false) > 0);
+    REQUIRE(playBar() == firstPass);
+}
+
+TEST_CASE("SmackEngine waits for a grid boundary when playback starts between steps", "[core][engine][roll]") {
+    SmackEngine engine;
+    engine.prepare(48000.0);
+    EngineSettings settings;
+    settings.rollEnabled = true;
+    settings.rollSubdivision = 16;
+    settings.rollProbability = 1.0f;
+    Transport transport;
+    transport.bpm = 120.0;
+    transport.ppqPosition = 348.125;
+    std::array<float, 1> left{}, right{};
+    float* channels[]{left.data(), right.data()};
+    engine.process(settings, transport, {}, channels, 2, 1);
+    REQUIRE(engine.triggerSerial() == 0);
+
+    transport.ppqPosition = 348.25;
+    engine.process(settings, transport, {}, channels, 2, 1);
+    REQUIRE(engine.triggerSerial() == 1);
+
+    transport.ppqPosition = 348.375;
+    engine.process(settings, transport, {}, channels, 2, 1);
+    REQUIRE(engine.triggerSerial() == 1);
+
+    transport.ppqPosition = 348.25;
+    engine.process(settings, transport, {}, channels, 2, 1);
+    REQUIRE(engine.triggerSerial() == 2);
+
+    transport.ppqPosition = 348.5 + 0.5 / 24000.0;
+    engine.process(settings, transport, {}, channels, 2, 1);
+    REQUIRE(engine.triggerSerial() == 3);
+}
+
 TEST_CASE("SmackEngine keeps dense host rolls with synced reverse allocation-free and bounded", "[core][engine][reverse][realtime]") {
     SmackEngine engine;
     engine.prepare(48000.0);
