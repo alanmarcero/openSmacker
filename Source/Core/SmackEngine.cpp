@@ -720,6 +720,8 @@ void SmackEngine::process(
     std::span<const MidiPressureEvent> pressureChanges,
     LayerOutputChannels layerOutputs,
     std::span<const MidiNoteOff> noteOffs) noexcept {
+    if (!settings.useLegacyCcVolume) ccVolume_ = 1.0f;
+    if (!settings.useLegacyCcBrightness) ccBrightness_ = 1.0f;
     if (settings.bypass || numChannels < 2 || channels == nullptr || numSamples <= 0) {
         return;
     }
@@ -777,9 +779,9 @@ void SmackEngine::process(
         while (ccIdx < static_cast<int>(controlChanges.size()) && controlChanges[ccIdx].sampleOffset <= sample) {
             const auto& cc = controlChanges[ccIdx++];
             const int value = std::clamp(cc.value, 0, 127);
-            if (cc.controller == 7) {
+            if (cc.controller == 7 && settings.useLegacyCcVolume) {
                 ccVolume_ = static_cast<float>(value) / 127.0f;
-            } else if (cc.controller == 74) {
+            } else if (cc.controller == 74 && settings.useLegacyCcBrightness) {
                 ccBrightness_ = static_cast<float>(value) / 127.0f;
             } else if (cc.controller == 120 || cc.controller == 123) {
                 synth_.reset();

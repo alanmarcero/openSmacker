@@ -1,4 +1,5 @@
 #include "Parameters.h"
+#include "../suite/MidiCcMapping.h"
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -324,117 +325,126 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     return { params.begin(), params.end() };
 }
 
-opensmacker::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts) {
+opensmacker::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts,
+                                     const MidiCcMapping* midiCc) {
+    const auto valueOf = [midiCc](const std::atomic<float>* raw) {
+        return midiCc != nullptr ? midiCc->valueFor(raw) : raw->load(std::memory_order_relaxed);
+    };
+    const auto value = [&](juce::StringRef id) { return valueOf(apvts.getRawParameterValue(id)); };
     opensmacker::core::EngineSettings s;
+    if (midiCc != nullptr) {
+        s.useLegacyCcVolume = !midiCc->hasMapping(7);
+        s.useLegacyCcBrightness = !midiCc->hasMapping(74);
+    }
 
     // Pre-Strike Flam
-    s.synth.preStrikeCount = static_cast<int>(*apvts.getRawParameterValue(kPreBursts));
-    s.synth.preStrikeSpreadMs = *apvts.getRawParameterValue(kPreSpread);
-    s.synth.preStrikeDecayMs = *apvts.getRawParameterValue(kPreDecay);
-    s.synth.preStrikeJitter = *apvts.getRawParameterValue(kPreJitter);
+    s.synth.preStrikeCount = static_cast<int>(value(kPreBursts));
+    s.synth.preStrikeSpreadMs = value(kPreSpread);
+    s.synth.preStrikeDecayMs = value(kPreDecay);
+    s.synth.preStrikeJitter = value(kPreJitter);
     if (const auto* pFlamSpread = apvts.getRawParameterValue(kFlamSpread)) {
-        s.synth.preStrikeFlamSpread = *pFlamSpread;
+        s.synth.preStrikeFlamSpread = valueOf(pFlamSpread);
     }
-    s.synth.preStrikeLevel = *apvts.getRawParameterValue(kPreLevel);
+    s.synth.preStrikeLevel = value(kPreLevel);
 
     // Tunable Body
     if (const auto* pVoiceMode = apvts.getRawParameterValue(kVoiceMode)) {
-        s.synth.voiceMode = static_cast<opensmacker::core::VoiceMode>(static_cast<int>(*pVoiceMode));
+        s.synth.voiceMode = static_cast<opensmacker::core::VoiceMode>(static_cast<int>(valueOf(pVoiceMode)));
     }
-    s.synth.toneQ = *apvts.getRawParameterValue(kToneQ);
-    s.synth.toneDecayMs = *apvts.getRawParameterValue(kToneDecay);
-    s.synth.tonePitchEnv = *apvts.getRawParameterValue(kTonePitchEnv);
-    s.synth.tonePitchDecayMs = *apvts.getRawParameterValue(kTonePitchDecay);
-    s.synth.toneLevel = *apvts.getRawParameterValue(kToneLevel);
-    s.synth.bodyHPF = *apvts.getRawParameterValue(kBodyHPF);
-    s.synth.bodyLPF = *apvts.getRawParameterValue(kBodyLPF);
-    s.synth.fullAdsrEnabled = *apvts.getRawParameterValue(kAmpEnabled) > 0.5f;
-    s.synth.bodyVelocityDepth = *apvts.getRawParameterValue(kBodyVelocityDepth);
-    s.synth.wireVelocityDepth = *apvts.getRawParameterValue(kWireVelocityDepth);
-    s.synth.transientVelocityDepth = *apvts.getRawParameterValue(kTransientVelocityDepth);
-    s.synth.bodyAftertouchDepth = *apvts.getRawParameterValue(kBodyAftertouchDepth);
-    s.synth.wireAftertouchDepth = *apvts.getRawParameterValue(kWireAftertouchDepth);
-    s.synth.transientAftertouchDepth = *apvts.getRawParameterValue(kTransientAftertouchDepth);
-    s.synth.ampAttackMs = *apvts.getRawParameterValue(kAmpAttack);
-    s.synth.ampDecayMs = *apvts.getRawParameterValue(kAmpDecay);
-    s.synth.ampSustain = *apvts.getRawParameterValue(kAmpSustain);
-    s.synth.ampReleaseMs = *apvts.getRawParameterValue(kAmpRelease);
+    s.synth.toneQ = value(kToneQ);
+    s.synth.toneDecayMs = value(kToneDecay);
+    s.synth.tonePitchEnv = value(kTonePitchEnv);
+    s.synth.tonePitchDecayMs = value(kTonePitchDecay);
+    s.synth.toneLevel = value(kToneLevel);
+    s.synth.bodyHPF = value(kBodyHPF);
+    s.synth.bodyLPF = value(kBodyLPF);
+    s.synth.fullAdsrEnabled = value(kAmpEnabled) > 0.5f;
+    s.synth.bodyVelocityDepth = value(kBodyVelocityDepth);
+    s.synth.wireVelocityDepth = value(kWireVelocityDepth);
+    s.synth.transientVelocityDepth = value(kTransientVelocityDepth);
+    s.synth.bodyAftertouchDepth = value(kBodyAftertouchDepth);
+    s.synth.wireAftertouchDepth = value(kWireAftertouchDepth);
+    s.synth.transientAftertouchDepth = value(kTransientAftertouchDepth);
+    s.synth.ampAttackMs = value(kAmpAttack);
+    s.synth.ampDecayMs = value(kAmpDecay);
+    s.synth.ampSustain = value(kAmpSustain);
+    s.synth.ampReleaseMs = value(kAmpRelease);
 
     // Wires & Sizzle
-    s.synth.noiseType = static_cast<opensmacker::core::NoiseType>(static_cast<int>(*apvts.getRawParameterValue(kNoiseType)));
-    s.synth.noiseAttackMs = *apvts.getRawParameterValue(kNoiseAttack);
-    s.synth.noiseHoldMs = *apvts.getRawParameterValue(kNoiseHold);
-    s.synth.noiseDecayMs = *apvts.getRawParameterValue(kNoiseDecay);
-    s.synth.noiseCurve = *apvts.getRawParameterValue(kNoiseCurve);
-    s.synth.noiseHPF = *apvts.getRawParameterValue(kNoiseHPF);
-    s.synth.noiseLPF = *apvts.getRawParameterValue(kNoiseLPF);
-    s.synth.noiseStereoWidth = *apvts.getRawParameterValue(kNoiseStereoWidth);
-    s.synth.noiseLevel = *apvts.getRawParameterValue(kNoiseLevel);
-    s.synth.wireTension = *apvts.getRawParameterValue(kWireTension);
+    s.synth.noiseType = static_cast<opensmacker::core::NoiseType>(static_cast<int>(value(kNoiseType)));
+    s.synth.noiseAttackMs = value(kNoiseAttack);
+    s.synth.noiseHoldMs = value(kNoiseHold);
+    s.synth.noiseDecayMs = value(kNoiseDecay);
+    s.synth.noiseCurve = value(kNoiseCurve);
+    s.synth.noiseHPF = value(kNoiseHPF);
+    s.synth.noiseLPF = value(kNoiseLPF);
+    s.synth.noiseStereoWidth = value(kNoiseStereoWidth);
+    s.synth.noiseLevel = value(kNoiseLevel);
+    s.synth.wireTension = value(kWireTension);
 
     // Click / Strike
     if (const auto* pClickType = apvts.getRawParameterValue(kClickType)) {
-        s.synth.clickType = static_cast<opensmacker::core::ClickType>(static_cast<int>(*pClickType));
+        s.synth.clickType = static_cast<opensmacker::core::ClickType>(static_cast<int>(valueOf(pClickType)));
     }
-    s.synth.clickLevel = *apvts.getRawParameterValue(kClickLevel);
-    s.synth.clickFreqHz = *apvts.getRawParameterValue(kClickFreq);
-    s.synth.transientHPF = *apvts.getRawParameterValue(kTransientHPF);
-    s.synth.transientLPF = *apvts.getRawParameterValue(kTransientLPF);
+    s.synth.clickLevel = value(kClickLevel);
+    s.synth.clickFreqHz = value(kClickFreq);
+    s.synth.transientHPF = value(kTransientHPF);
+    s.synth.transientLPF = value(kTransientLPF);
 
     // Reverb
-    s.synth.reverbSize = *apvts.getRawParameterValue(kReverbSize);
-    s.synth.reverbDecayMs = *apvts.getRawParameterValue(kReverbDecay);
-    s.synth.reverbDamp = *apvts.getRawParameterValue(kReverbDamp);
-    s.synth.reverbGateMs = *apvts.getRawParameterValue(kReverbGate);
-    s.synth.reverbMix = *apvts.getRawParameterValue(kReverbMix);
+    s.synth.reverbSize = value(kReverbSize);
+    s.synth.reverbDecayMs = value(kReverbDecay);
+    s.synth.reverbDamp = value(kReverbDamp);
+    s.synth.reverbGateMs = value(kReverbGate);
+    s.synth.reverbMix = value(kReverbMix);
 
     // Effects
-    s.effects.distType = static_cast<opensmacker::core::DistortionType>(static_cast<int>(*apvts.getRawParameterValue(kDistType)));
-    s.effects.distDrive = *apvts.getRawParameterValue(kDistDrive);
-    s.effects.distTone = *apvts.getRawParameterValue(kDistTone);
-    s.effects.distMix = *apvts.getRawParameterValue(kDistMix);
+    s.effects.distType = static_cast<opensmacker::core::DistortionType>(static_cast<int>(value(kDistType)));
+    s.effects.distDrive = value(kDistDrive);
+    s.effects.distTone = value(kDistTone);
+    s.effects.distMix = value(kDistMix);
 
-    s.effects.compressor.thresholdDb = *apvts.getRawParameterValue(kCompThresh);
-    s.effects.compressor.ratio = *apvts.getRawParameterValue(kCompRatio);
-    s.effects.compressor.attackMs = *apvts.getRawParameterValue(kCompAttack);
-    s.effects.compressor.releaseMs = *apvts.getRawParameterValue(kCompRelease);
-    s.effects.compressor.makeupDb = *apvts.getRawParameterValue(kCompMakeup);
-    s.effects.compressor.mix = *apvts.getRawParameterValue(kCompMix);
+    s.effects.compressor.thresholdDb = value(kCompThresh);
+    s.effects.compressor.ratio = value(kCompRatio);
+    s.effects.compressor.attackMs = value(kCompAttack);
+    s.effects.compressor.releaseMs = value(kCompRelease);
+    s.effects.compressor.makeupDb = value(kCompMakeup);
+    s.effects.compressor.mix = value(kCompMix);
 
-    s.effects.limiter.ceilingDb = *apvts.getRawParameterValue(kLimiterCeiling);
-    s.effects.limiter.releaseMs = *apvts.getRawParameterValue(kLimiterRelease);
-    s.effects.limiter.enabled = *apvts.getRawParameterValue(kLimiterEnabled) > 0.5f;
+    s.effects.limiter.ceilingDb = value(kLimiterCeiling);
+    s.effects.limiter.releaseMs = value(kLimiterRelease);
+    s.effects.limiter.enabled = value(kLimiterEnabled) > 0.5f;
 
-    s.effects.reverseMode = static_cast<opensmacker::core::ReverseSyncMode>(static_cast<int>(*apvts.getRawParameterValue(kReverseMode)));
-    s.effects.reverseMix = *apvts.getRawParameterValue(kReverseMix);
+    s.effects.reverseMode = static_cast<opensmacker::core::ReverseSyncMode>(static_cast<int>(value(kReverseMode)));
+    s.effects.reverseMix = value(kReverseMix);
     if (const auto* pEchoMix = apvts.getRawParameterValue(kEchoMix)) {
-        s.effects.echoMix = *pEchoMix;
+        s.effects.echoMix = valueOf(pEchoMix);
     }
 
-    s.effects.eq.lowFreqHz = *apvts.getRawParameterValue(kEqLowFreq);
-    s.effects.eq.lowGainDb = *apvts.getRawParameterValue(kEqLowDb);
-    s.effects.eq.midFreqHz = *apvts.getRawParameterValue(kEqMidFreq);
-    s.effects.eq.midGainDb = *apvts.getRawParameterValue(kEqMidDb);
-    s.effects.eq.highFreqHz = *apvts.getRawParameterValue(kEqHighFreq);
-    s.effects.eq.highGainDb = *apvts.getRawParameterValue(kEqHighDb);
-    s.effects.stereoWidth = *apvts.getRawParameterValue(kStereoWidth);
-    s.effects.outputGainDb = *apvts.getRawParameterValue(kOutputGain);
+    s.effects.eq.lowFreqHz = value(kEqLowFreq);
+    s.effects.eq.lowGainDb = value(kEqLowDb);
+    s.effects.eq.midFreqHz = value(kEqMidFreq);
+    s.effects.eq.midGainDb = value(kEqMidDb);
+    s.effects.eq.highFreqHz = value(kEqHighFreq);
+    s.effects.eq.highGainDb = value(kEqHighDb);
+    s.effects.stereoWidth = value(kStereoWidth);
+    s.effects.outputGainDb = value(kOutputGain);
 
-    s.keyTracking = *apvts.getRawParameterValue(kKeyTracking);
-    s.lockIn = *apvts.getRawParameterValue(kLockIn) > 0.5f;
+    s.keyTracking = value(kKeyTracking);
+    s.lockIn = value(kLockIn) > 0.5f;
 
-    s.rollEnabled = *apvts.getRawParameterValue(kRollEnabled) > 0.5f;
+    s.rollEnabled = value(kRollEnabled) > 0.5f;
     constexpr std::array<int, 3> rollSubdivisions{ 8, 16, 32 };
-    const int rollChoice = static_cast<int>(*apvts.getRawParameterValue(kRollSubdivision));
+    const int rollChoice = static_cast<int>(value(kRollSubdivision));
     s.rollSubdivision = rollSubdivisions[static_cast<size_t>(std::clamp(rollChoice, 0, 2))];
-    s.rollProbability = *apvts.getRawParameterValue(kRollProbability);
-    s.rollVelocity = *apvts.getRawParameterValue(kRollVelocity);
-    s.rollAccentVelocity = *apvts.getRawParameterValue(kRollAccentVelocity);
-    s.rollAccentEvery = static_cast<int>(*apvts.getRawParameterValue(kRollAccentEvery));
-    s.rollNote = static_cast<int>(*apvts.getRawParameterValue(kRollNote));
-    s.midiCcForBody = static_cast<int>(*apvts.getRawParameterValue(kMidiCcBody));
-    s.midiCcForWire = static_cast<int>(*apvts.getRawParameterValue(kMidiCcWire));
-    s.midiCcForTransient = static_cast<int>(*apvts.getRawParameterValue(kMidiCcTransient));
+    s.rollProbability = value(kRollProbability);
+    s.rollVelocity = value(kRollVelocity);
+    s.rollAccentVelocity = value(kRollAccentVelocity);
+    s.rollAccentEvery = static_cast<int>(value(kRollAccentEvery));
+    s.rollNote = static_cast<int>(value(kRollNote));
+    s.midiCcForBody = static_cast<int>(value(kMidiCcBody));
+    s.midiCcForWire = static_cast<int>(value(kMidiCcWire));
+    s.midiCcForTransient = static_cast<int>(value(kMidiCcTransient));
 
     return s;
 }

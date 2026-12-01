@@ -1,4 +1,5 @@
 #include "Panels.h"
+#include "../suite/MidiCcControls.h"
 #include "Parameters.h"
 #include "PluginProcessor.h"
 #include "Theme.h"
@@ -25,10 +26,16 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& tar
         menu.addItem(2, "Unlock all parameters");
     }
 
+    juce::PopupMenu midiCc;
+    processor.midiCc.addMenuItems(midiCc, paramId);
+    menu.addSubMenu("MIDI CC", midiCc);
+
     juce::Component::SafePointer<juce::Component> safeTarget(&target);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
                        [safeTarget, &processor, paramId, locked, changedCallback = std::move(onChanged)](int result) {
                            if (safeTarget == nullptr)
+                               return;
+                           if (processor.midiCc.applyMenuItem(paramId, result))
                                return;
                            if (result == 1)
                                processor.setParamLocked(paramId, !locked);
@@ -42,6 +49,8 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& tar
 }
 
 namespace {
+constexpr int kStageVoiceWidth = 194;
+
 // Slider text boxes and stepper buttons keep their own tooltips.
 void setTooltipDeep(juce::Component& component, const juce::String& text) {
     if (auto* client = dynamic_cast<juce::SettableTooltipClient*>(&component))
@@ -162,7 +171,10 @@ SmackerStagePanel::SmackerStagePanel(OpenSmackerProcessor& processor)
     : processor_(processor), freeze_(*processor.parameters.getParameter(params::kLockIn), nullptr) {
     unfreeze_.setTitle("Unfreeze hit");
     unfreeze_.setTooltip("Turn off Freeze hit so the synth plays live again.");
-    unfreeze_.onClick = [this] { freeze_.setValueAsCompleteGesture(0.0f); };
+    unfreeze_.onClick = [this] {
+        processor_.midiCc.clearOverrideFor(params::kLockIn);
+        freeze_.setValueAsCompleteGesture(0.0f);
+    };
     unfreeze_.onPopupMenu = [this](const juce::MouseEvent& event) {
         showParameterLockMenu(processor_, unfreeze_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
     };
@@ -188,6 +200,11 @@ void SmackerStagePanel::timerCallback() {
 void SmackerStagePanel::resized() {
     unfreeze_.setBounds(getLocalBounds().removeFromRight(136).reduced(16, 0).withTrimmedTop(36).withHeight(36));
     syncLockBadge();
+}
+
+void SmackerStagePanel::mouseDown(const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() && event.x < kStageVoiceWidth)
+        showParameterLockMenu(processor_, *this, params::kVoiceMode, event.getScreenPosition());
 }
 
 void SmackerStagePanel::updateWaveform(const core::SmackSynthSettings& settings) {
@@ -218,16 +235,17 @@ void SmackerStagePanel::updateWaveform(const core::SmackSynthSettings& settings)
 }
 
 void SmackerStagePanel::paint(juce::Graphics& g) {
-    const auto settings = processor_.currentSettings().synth;
+    const auto settings = processor_.currentSettings(&processor_.midiCc).synth;
     updateWaveform(settings);
     auto area = getLocalBounds();
     g.setColour(theme::kKnobBody);
     g.fillRoundedRectangle(area.toFloat(), 8);
-    auto name = area.removeFromLeft(194).reduced(16, 6);
+    auto name = area.removeFromLeft(kStageVoiceWidth).reduced(16, 6);
     const auto* voice = processor_.parameters.getParameter(params::kVoiceMode);
+    const auto voiceName = voice->getText(voice->convertTo0to1(static_cast<float>(settings.voiceMode)), 32);
     g.setColour(theme::kText);
     g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
-    g.drawText(voice->getCurrentValueAsText(), name.removeFromTop(28), juce::Justification::centredLeft);
+    g.drawText(voiceName, name.removeFromTop(28), juce::Justification::centredLeft);
     const bool ultraCompact = getHeight() < 110;
     auto plot = area.reduced(16, ultraCompact ? 6 : 11);
     if (showsFrozenHit_) {
@@ -394,7 +412,8 @@ void PeakMeter::paint(juce::Graphics& g) {
 
 ParameterCard::ParameterCard(OpenSmackerProcessor& processor, juce::String title,
                              presets::Section section, juce::Colour accent, bool lockable)
-    : processor_(processor), title_(std::move(title)), section_(section), accent_(accent), lockable_(lockable) {
+    : processor_(processor), title_(std::move(title)), section_(section), accent_(accent), lockable_(lockable),
+      midiCcControls_(processor.parameters, processor.midiCc) {
     lockButton_.setClickingTogglesState(false);
     lockButton_.setColour(juce::TextButton::buttonColourId, theme::kKnobBody);
     lockButton_.setColour(juce::TextButton::textColourOffId, theme::kTextDim);
@@ -506,6 +525,14 @@ void ParameterCard::syncLockBadges() {
 void ParameterCard::dimInactiveControls() {
     const bool frozenHitPlays = processor_.frozenHitPlays();
     std::ranges::for_each(activity_, [this, frozenHitPlays](Activity& activity) {
+        if (auto* knob = dynamic_cast<Knob*>(activity.control))
+            refreshMidiCcControl(knob->slider(), activity.id, processor_.parameters, processor_.midiCc);
+        if (auto* choice = dynamic_cast<Choice*>(activity.control))
+            refreshMidiCcControl(choice->box(), activity.id, processor_.parameters, processor_.midiCc);
+        if (auto* toggle = dynamic_cast<Toggle*>(activity.control))
+            refreshMidiCcControl(toggle->button(), activity.id, processor_.parameters, processor_.midiCc);
+        if (auto* eq = dynamic_cast<DualEqKnob*>(activity.control))
+            eq->refreshMidiCc(processor_.midiCc);
         const auto reason = inactiveReason(processor_.parameters, activity.id, frozenHitPlays);
         if (reason == activity.reason)
             return;
@@ -524,15 +551,18 @@ void ParameterCard::addParameter(const juce::String& id, const juce::String& tit
     if (auto* parameter = state.getParameter(id); dynamic_cast<juce::AudioParameterChoice*>(parameter) != nullptr || id == params::kAmpEnabled) {
         auto choice = std::make_unique<Choice>(state, id, title, accent_);
         choice->setOnPopupMenu(popup);
+        midiCcControls_.bind(choice->box(), id, false);
         component = std::move(choice);
     } else if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) {
         auto toggle = std::make_unique<Toggle>(state, id, title, accent_);
         toggle->setOnPopupMenu(popup);
+        midiCcControls_.bind(toggle->button(), id, false);
         component = std::move(toggle);
     } else {
         const auto* integer = dynamic_cast<juce::AudioParameterInt*>(parameter);
         auto knob = std::make_unique<Knob>(state, id, title, accent_, integer != nullptr && integer->getRange().getLength() <= 16);
         knob->setOnPopupMenu(popup);
+        midiCcControls_.bind(knob->slider(), id, false);
         component = std::move(knob);
     }
     setTooltipDeep(*component, tip);
@@ -551,6 +581,7 @@ void ParameterCard::addDualEq(const juce::String& freqId, const juce::String& db
     knob->setOnPopupMenu([this](const juce::String& paramId, const juce::MouseEvent& event) {
         showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
     });
+    midiCcControls_.bind(knob->slider(), dbId, false);
     setTooltipDeep(*knob, tip);
     addAndMakeVisible(*knob);
     controls_.push_back(std::move(knob));

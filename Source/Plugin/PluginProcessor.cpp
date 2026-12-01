@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "../suite/MidiCcSpans.h"
 #include "Parameters.h"
 #include "PluginEditor.h"
 #include "PresetStore.h"
@@ -24,18 +25,28 @@ OpenSmackerProcessor::OpenSmackerProcessor()
         [this] { return copySoundState(false); },
         [this](const juce::ValueTree& tree) { applySoundState(tree, false); });
     std::ranges::for_each(getParameters(), [this](juce::AudioProcessorParameter* parameter) { parameter->addListener(this); });
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) startTimerHz(30);
 }
 
 OpenSmackerProcessor::~OpenSmackerProcessor() {
+    stopTimer();
     std::ranges::for_each(getParameters(), [this](juce::AudioProcessorParameter* parameter) { parameter->removeListener(this); });
+}
+
+void OpenSmackerProcessor::timerCallback() {
+    const auto preset = midiCc.overrideFor(opensmacker::params::kPreset);
+    const int index = preset ? static_cast<int>(*preset) : -1;
+    if (index >= 0 && index != lastMidiPreset_ && index != getCurrentProgram())
+        setCurrentProgram(index);
+    lastMidiPreset_ = index;
 }
 
 void OpenSmackerProcessor::parameterValueChanged(int, float) {
     presetEdited_.store(true, std::memory_order_relaxed);
 }
 
-opensmacker::core::EngineSettings OpenSmackerProcessor::currentSettings() const {
-    auto settings = opensmacker::params::readSettings(parameters);
+opensmacker::core::EngineSettings OpenSmackerProcessor::currentSettings(const MidiCcMapping* mapping) const {
+    auto settings = opensmacker::params::readSettings(parameters, mapping);
     const int model = synthModel_.load(std::memory_order_relaxed);
     settings.synth.articulatedModes = model >= 1;
     settings.synth.shapedEngine = model >= 2;
@@ -43,7 +54,7 @@ opensmacker::core::EngineSettings OpenSmackerProcessor::currentSettings() const 
 }
 
 bool OpenSmackerProcessor::frozenHitPlays() const noexcept {
-    return displayLockedIn.load() && parameters.getRawParameterValue(opensmacker::params::kAmpEnabled)->load() < 0.5f;
+    return displayLockedIn.load() && midiCc.valueFor(opensmacker::params::kAmpEnabled) < 0.5f;
 }
 
 bool OpenSmackerProcessor::isSectionLocked(opensmacker::presets::Section section) const noexcept {
@@ -82,6 +93,7 @@ bool OpenSmackerProcessor::hasLockedParams() const noexcept {
 
 void OpenSmackerProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     engine_.prepare(sampleRate);
+    sampleRate_ = sampleRate;
     const auto capacity = static_cast<size_t>(std::max(256, samplesPerBlock * 4));
     midiTriggers_.reserve(capacity);
     midiNoteOffs_.reserve(capacity);
@@ -117,6 +129,10 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         return;
     }
 
+    auto mainOutput = getBusBuffer(buffer, false, 0);
+    if (mainOutput.getNumChannels() < 2)
+        return;
+
     opensmacker::core::Transport transport;
     bool hostTimeline = false;
     if (auto* playHead = getPlayHead()) {
@@ -137,95 +153,110 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
-    midiTriggers_.clear();
-    midiNoteOffs_.clear();
-    midiCcEvents_.clear();
-    midiPressureEvents_.clear();
-
-    for (const auto meta : midi) {
-        const auto msg = meta.getMessage();
-        if (msg.isNoteOn()) {
-            const float vel = msg.getFloatVelocity();
-            displayLastNoteOn.store(msg.getNoteNumber());
-            displayNoteOnCount.fetch_add(1);
-            midiTriggers_.push_back({
-                .sampleOffset = meta.samplePosition,
-                .noteNumber = msg.getNoteNumber(),
-                .velocity = vel,
-                .audition = false,
-                .channel = msg.getChannel()
-            });
-        } else if (msg.isNoteOff()) {
-            midiNoteOffs_.push_back({
-                .sampleOffset = meta.samplePosition,
-                .noteNumber = msg.getNoteNumber(),
-                .channel = msg.getChannel()
-            });
-        } else if (msg.isController()) {
-            midiCcEvents_.push_back({
-                .sampleOffset = meta.samplePosition,
-                .controller = msg.getControllerNumber(),
-                .value = msg.getControllerValue(),
-                .channel = msg.getChannel()
-            });
-            // Hosts send CC 120 and up on stop, so Learn skips them.
-            if (msg.getControllerNumber() < 120) {
-                displayLastController.store(msg.getControllerNumber());
-                displayControllerCount.fetch_add(1);
-            }
-        } else if (msg.isChannelPressure()) {
-            midiPressureEvents_.push_back({
-                .sampleOffset = meta.samplePosition,
-                .channel = msg.getChannel(),
-                .noteNumber = -1,
-                .value = msg.getChannelPressureValue(),
-                .polyphonic = false
-            });
-        } else if (msg.isAftertouch()) {
-            midiPressureEvents_.push_back({
-                .sampleOffset = meta.samplePosition,
-                .channel = msg.getChannel(),
-                .noteNumber = msg.getNoteNumber(),
-                .value = msg.getAfterTouchValue(),
-                .polyphonic = true
-            });
-        }
-    }
-
-    if (auditionPending_.exchange(false)) {
-        midiTriggers_.push_back({
-            .sampleOffset = 0,
-            .noteNumber = 69, // A4
-            .velocity = 1.0f,
-            .audition = true,
-            .channel = 1
-        });
-    }
-
-    const auto settings = currentSettings();
-    auto mainOutput = getBusBuffer(buffer, false, 0);
-    if (mainOutput.getNumChannels() < 2)
-        return;
-    float* channelPointers[2] = { mainOutput.getWritePointer(0), mainOutput.getWritePointer(1) };
     auto bodyOutput = getBusBuffer(buffer, false, 1);
     auto wireOutput = getBusBuffer(buffer, false, 2);
     auto transientOutput = getBusBuffer(buffer, false, 3);
-    opensmacker::core::LayerOutputChannels layerOutputs;
-    if (bodyOutput.getNumChannels() >= 2) {
-        layerOutputs.bodyLeft = bodyOutput.getWritePointer(0);
-        layerOutputs.bodyRight = bodyOutput.getWritePointer(1);
-    }
-    if (wireOutput.getNumChannels() >= 2) {
-        layerOutputs.wireLeft = wireOutput.getWritePointer(0);
-        layerOutputs.wireRight = wireOutput.getWritePointer(1);
-    }
-    if (transientOutput.getNumChannels() >= 2) {
-        layerOutputs.transientLeft = transientOutput.getWritePointer(0);
-        layerOutputs.transientRight = transientOutput.getWritePointer(1);
-    }
 
-    engine_.process(settings, transport, midiTriggers_, channelPointers, 2, numSamples,
-        midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
+    const double beatsPerSample = std::clamp(std::isfinite(transport.bpm) ? transport.bpm : 138.0, 20.0, 400.0) / (60.0 * sampleRate_);
+    auto nextMidi = midi.cbegin();
+    bool audition = auditionPending_.exchange(false);
+    float blockPeak = 0.0f;
+    renderMidiCcSpans(midi, numSamples, midiCc, [&](int start, int length) {
+        auto position = transport;
+        if (start != 0 && position.ppqPosition) *position.ppqPosition += start * beatsPerSample;
+        const auto append = []<typename Event>(std::vector<Event>& events, const Event& value) {
+            if (events.size() < events.capacity())
+                events.push_back(value);
+        };
+        midiTriggers_.clear();
+        midiNoteOffs_.clear();
+        midiCcEvents_.clear();
+        midiPressureEvents_.clear();
+
+        for (; nextMidi != midi.cend(); ++nextMidi) {
+            const auto meta = *nextMidi;
+            if (meta.samplePosition >= start + length) break;
+            if (meta.numBytes > 3) continue;
+            const int offset = std::max(0, meta.samplePosition - start);
+            const auto msg = meta.getMessage();
+            if (msg.isNoteOn()) {
+                const float vel = msg.getFloatVelocity();
+                displayLastNoteOn.store(msg.getNoteNumber());
+                displayNoteOnCount.fetch_add(1);
+                append(midiTriggers_, {
+                    .sampleOffset = offset,
+                    .noteNumber = msg.getNoteNumber(),
+                    .velocity = vel,
+                    .audition = false,
+                    .channel = msg.getChannel()
+                });
+            } else if (msg.isNoteOff()) {
+                append(midiNoteOffs_, {
+                    .sampleOffset = offset,
+                    .noteNumber = msg.getNoteNumber(),
+                    .channel = msg.getChannel()
+                });
+            } else if (msg.isController()) {
+                append(midiCcEvents_, {
+                    .sampleOffset = offset,
+                    .controller = msg.getControllerNumber(),
+                    .value = msg.getControllerValue(),
+                    .channel = msg.getChannel()
+                });
+                // Hosts send CC 120 and up on stop, so Learn skips them.
+                if (msg.getControllerNumber() < 120) {
+                    displayLastController.store(msg.getControllerNumber());
+                    displayControllerCount.fetch_add(1);
+                }
+            } else if (msg.isChannelPressure()) {
+                append(midiPressureEvents_, {
+                    .sampleOffset = offset,
+                    .channel = msg.getChannel(),
+                    .noteNumber = -1,
+                    .value = msg.getChannelPressureValue(),
+                    .polyphonic = false
+                });
+            } else if (msg.isAftertouch()) {
+                append(midiPressureEvents_, {
+                    .sampleOffset = offset,
+                    .channel = msg.getChannel(),
+                    .noteNumber = msg.getNoteNumber(),
+                    .value = msg.getAfterTouchValue(),
+                    .polyphonic = true
+                });
+            }
+        }
+
+        if (audition) {
+            audition = false;
+            append(midiTriggers_, {
+                .sampleOffset = 0,
+                .noteNumber = 69, // A4
+                .velocity = 1.0f,
+                .audition = true,
+                .channel = 1
+            });
+        }
+
+        opensmacker::core::LayerOutputChannels layerOutputs;
+        if (bodyOutput.getNumChannels() >= 2) {
+            layerOutputs.bodyLeft = bodyOutput.getWritePointer(0, start);
+            layerOutputs.bodyRight = bodyOutput.getWritePointer(1, start);
+        }
+        if (wireOutput.getNumChannels() >= 2) {
+            layerOutputs.wireLeft = wireOutput.getWritePointer(0, start);
+            layerOutputs.wireRight = wireOutput.getWritePointer(1, start);
+        }
+        if (transientOutput.getNumChannels() >= 2) {
+            layerOutputs.transientLeft = transientOutput.getWritePointer(0, start);
+            layerOutputs.transientRight = transientOutput.getWritePointer(1, start);
+        }
+        float* channelPointers[2] = { mainOutput.getWritePointer(0, start), mainOutput.getWritePointer(1, start) };
+        const auto settings = currentSettings(&midiCc);
+        engine_.process(settings, position, midiTriggers_, channelPointers, 2, length,
+            midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
+        blockPeak = std::max(blockPeak, engine_.currentPeak());
+    });
 
     const auto& hit = engine_.lastTrigger();
     displayLastNote.store(hit.audition ? kAuditionNote : hit.note, std::memory_order_relaxed);
@@ -233,9 +264,8 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     displayVelocity.store(hit.velocity, std::memory_order_relaxed);
 
     // Keeps the highest peak until the editor exchanges it.
-    const float peak = engine_.currentPeak();
     float shownPeak = displayPeak.load(std::memory_order_relaxed);
-    while (peak > shownPeak && !displayPeak.compare_exchange_weak(shownPeak, peak, std::memory_order_relaxed)) {
+    while (blockPeak > shownPeak && !displayPeak.compare_exchange_weak(shownPeak, blockPeak, std::memory_order_relaxed)) {
     }
     float beatPhase = -1.0f;
     if (hostTimeline) beatPhase = transport.isPlaying ? engine_.currentBeatPhase() : 1.0f;
@@ -253,15 +283,14 @@ float OpenSmackerProcessor::animationBeatPhase(double seconds) const noexcept {
 }
 
 double OpenSmackerProcessor::getTailLengthSeconds() const {
-    const auto* enabled = parameters.getRawParameterValue(opensmacker::params::kAmpEnabled);
-    if (enabled == nullptr || enabled->load(std::memory_order_relaxed) < 0.5f)
+    if (midiCc.valueFor(opensmacker::params::kAmpEnabled) < 0.5f)
         return 0.0;
 
-    const float releaseMs = parameters.getRawParameterValue(opensmacker::params::kAmpRelease)->load(std::memory_order_relaxed);
-    const float reverbMix = parameters.getRawParameterValue(opensmacker::params::kReverbMix)->load(std::memory_order_relaxed);
-    const float reverbGate = parameters.getRawParameterValue(opensmacker::params::kReverbGate)->load(std::memory_order_relaxed);
-    const float reverbDecay = parameters.getRawParameterValue(opensmacker::params::kReverbDecay)->load(std::memory_order_relaxed);
-    const float echoMix = parameters.getRawParameterValue(opensmacker::params::kEchoMix)->load(std::memory_order_relaxed);
+    const float releaseMs = midiCc.valueFor(opensmacker::params::kAmpRelease);
+    const float reverbMix = midiCc.valueFor(opensmacker::params::kReverbMix);
+    const float reverbGate = midiCc.valueFor(opensmacker::params::kReverbGate);
+    const float reverbDecay = midiCc.valueFor(opensmacker::params::kReverbDecay);
+    const float echoMix = midiCc.valueFor(opensmacker::params::kEchoMix);
     const double reverbTail = reverbMix > 0.001f
         ? std::max(reverbGate, std::min(reverbDecay * 0.60f, 900.0f)) * 0.001 : 0.0;
     const double echoTail = echoMix > 0.001f ? 0.9 : 0.0;
@@ -328,7 +357,8 @@ juce::ValueTree OpenSmackerProcessor::copySoundState(bool includeWav) {
     state.removeProperty("abActive", nullptr);
     state.removeProperty("editorWidth", nullptr);
     state.removeProperty("editorHeight", nullptr);
-    if (includeWav && engine_.isSmackLocked()) {
+    if (includeWav && parameters.getRawParameterValue(opensmacker::params::kLockIn)->load() > 0.5f
+        && engine_.isSmackLocked()) {
         const auto wavBank = engine_.wavCache().toBankWavBytes();
         if (!wavBank.empty())
             state.setProperty("locked_wav_bank", juce::MemoryBlock(wavBank.data(), wavBank.size()).toBase64Encoding(), nullptr);
@@ -340,6 +370,7 @@ void OpenSmackerProcessor::applySoundState(const juce::ValueTree& incoming, bool
     if (!incoming.isValid() || !incoming.hasType(parameters.state.getType()))
         return;
     auto state = incoming.createCopy();
+    state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
     const auto currentSchema = parameters.copyState();
     for (int i = 0; i < currentSchema.getNumChildren(); ++i) {
         const auto child = currentSchema.getChild(i);
@@ -417,6 +448,7 @@ void OpenSmackerProcessor::getStateInformation(juce::MemoryBlock& destData) {
     ab_.writeProperties(state);
     state.setProperty("editorWidth", editorWidth_.load(), nullptr);
     state.setProperty("editorHeight", editorHeight_.load(), nullptr);
+    midiCc.writeState(state);
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, destData);
 }
@@ -431,6 +463,7 @@ void OpenSmackerProcessor::setStateInformation(const void* data, int sizeInBytes
     if (state.hasProperty("editorHeight"))
         editorHeight_.store(juce::jlimit(suite::kMinEditorHeight, suite::kMaxEditorHeight, int(state.getProperty("editorHeight"))));
     const bool hadAb = ab_.readProperties(state);
+    midiCc.restoreState(state);
     applySoundState(state, true);
     if (!hadAb)
         ab_.arm(copySoundState(true));
@@ -564,7 +597,7 @@ std::vector<uint8_t> OpenSmackerProcessor::exportHitWav() const {
     opensmacker::core::SmackEngine offline;
     const double rate = getSampleRate() > 8000.0 ? getSampleRate() : 48000.0;
     offline.prepare(rate);
-    auto settings = currentSettings();
+    auto settings = currentSettings(&midiCc);
     settings.lockIn = true;
     settings.synth.fullAdsrEnabled = false;
     offline.renderLockedHitOffline(settings);

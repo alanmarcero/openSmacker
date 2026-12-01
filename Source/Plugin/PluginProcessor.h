@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../suite/MidiCcMapping.h"
+
 #include "SmackEngine.h"
 #include "Presets.h"
 #include "AbCompare.h"
@@ -13,7 +15,8 @@
 #include <unordered_map>
 #include <vector>
 
-class OpenSmackerProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener {
+class OpenSmackerProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener,
+                             private juce::Timer {
 public:
     OpenSmackerProcessor();
     ~OpenSmackerProcessor() override;
@@ -41,7 +44,7 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
-    opensmacker::core::EngineSettings currentSettings() const;
+    opensmacker::core::EngineSettings currentSettings(const MidiCcMapping* mapping = nullptr) const;
     // Empty when no preset load named the sound.
     [[nodiscard]] juce::String presetName() const { return parameters.state.getProperty("presetName").toString(); }
     [[nodiscard]] bool isPresetEdited() const noexcept { return presetEdited_.load(); }
@@ -88,6 +91,7 @@ public:
     [[nodiscard]] juce::File createHitWavFile() const;
 
     juce::AudioProcessorValueTreeState parameters;
+    MidiCcMapping midiCc{parameters};
 
     std::atomic<float> displayPeak{ 0.0f };
     float animationBeatPhase(double seconds) const noexcept;
@@ -109,6 +113,8 @@ public:
     std::atomic<bool> displayLockedIn{ false };
 
 private:
+    void timerCallback() override;
+    int lastMidiPreset_ = -1;
     void parameterValueChanged(int parameterIndex, float newValue) override;
     void parameterGestureChanged(int, bool) override {}
     [[nodiscard]] juce::ValueTree copySoundState(bool includeWav);
@@ -127,6 +133,7 @@ private:
     std::atomic<int> synthModel_{ 2 };
     std::array<std::atomic<bool>, static_cast<size_t>(opensmacker::presets::Section::Count)> sectionLocks_{};
     std::unordered_map<std::string, std::atomic<bool>> paramLocks_;
+    double sampleRate_ = 48000.0;
     std::vector<opensmacker::core::MidiTrigger> midiTriggers_;
     std::vector<opensmacker::core::MidiNoteOff> midiNoteOffs_;
     std::vector<opensmacker::core::MidiCcEvent> midiCcEvents_;

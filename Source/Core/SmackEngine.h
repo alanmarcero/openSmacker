@@ -92,6 +92,8 @@ struct SmackEffectSettings {
 struct EngineSettings {
     SmackSynthSettings synth{};
     SmackEffectSettings effects{};
+    bool useLegacyCcVolume = true;
+    bool useLegacyCcBrightness = true;
     float keyTracking = 1.0f;      // 0 = root pitch, 1 = follow the MIDI note
     bool lockIn = false;           // Lock in rendered WAV buffer
     bool bypass = false;

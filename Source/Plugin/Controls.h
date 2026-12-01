@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../suite/MidiCcControls.h"
+
 #include <functional>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -24,9 +26,9 @@ private:
     std::function<void(const juce::MouseEvent&)> onAction_;
 };
 
-class PopupSlider : public juce::Slider {
+class PopupSlider : public MidiCcPopupGuard<juce::Slider> {
 public:
-    using juce::Slider::Slider;
+    using MidiCcPopupGuard<juce::Slider>::MidiCcPopupGuard;
     PopupCallback onPopupMenu;
     void mouseDown(const juce::MouseEvent& event) override;
 };
@@ -43,9 +45,9 @@ private:
     int activeItemId_ = 0;
 };
 
-class PopupTextButton : public juce::TextButton {
+class PopupTextButton : public MidiCcPopupGuard<juce::TextButton> {
 public:
-    using juce::TextButton::TextButton;
+    using MidiCcPopupGuard<juce::TextButton>::MidiCcPopupGuard;
     PopupCallback onPopupMenu;
     void mouseDown(const juce::MouseEvent& event) override;
 };
@@ -74,6 +76,7 @@ public:
     DualEqKnob(Apvts& state, const juce::String& freqId, const juce::String& dbId,
                const juce::String& title, juce::Colour dbAccent, juce::Colour freqAccent);
     void paint(juce::Graphics& g) override;
+    void refreshMidiCc(const MidiCcMapping&);
     void resized() override;
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseDrag(const juce::MouseEvent& event) override;

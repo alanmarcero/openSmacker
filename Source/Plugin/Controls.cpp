@@ -1,5 +1,6 @@
 #include "Controls.h"
 #include "Parameters.h"
+#include "PluginProcessor.h"
 #include "Theme.h"
 #include <algorithm>
 #include <cmath>
@@ -51,11 +52,9 @@ void PadlockBadge::mouseUp(const juce::MouseEvent& event) {
 }
 
 void PopupSlider::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onPopupMenu) {
+    MidiCcPopupGuard<juce::Slider>::mouseDown(event);
+    if (event.mods.isPopupMenu() && onPopupMenu)
         onPopupMenu(event);
-        return;
-    }
-    juce::Slider::mouseDown(event);
 }
 
 void PopupComboBox::mouseDown(const juce::MouseEvent& event) {
@@ -89,11 +88,9 @@ void PopupComboBox::showPopup() {
 }
 
 void PopupTextButton::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onPopupMenu) {
+    MidiCcPopupGuard<juce::TextButton>::mouseDown(event);
+    if (event.mods.isPopupMenu() && onPopupMenu)
         onPopupMenu(event);
-        return;
-    }
-    juce::TextButton::mouseDown(event);
 }
 
 Knob::Knob(Apvts& state, const juce::String& parameterId, const juce::String& title, juce::Colour accent, bool stepper) {
@@ -280,6 +277,7 @@ DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::Str
     dbReadout_.setColour(juce::Label::textColourId, theme::kText);
     dbReadout_.setColour(juce::Label::backgroundColourId, theme::kInk);
     dbReadout_.setEditable(false, true, false);
+    dbReadout_.addMouseListener(this, false);
     dbReadout_.onTextChange = [this] {
         auto* dbParam = state_.getParameter(dbId_);
         if (dbParam == nullptr) return;
@@ -299,6 +297,7 @@ DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::Str
         if (freqParam == nullptr || freqAttachment_ == nullptr) return;
         const float nextHz = freqParam->convertFrom0to1(freqParam->getValueForText(freqReadout_.getText()));
         freqHz_ = nextHz;
+        static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
         freqAttachment_->setValueAsCompleteGesture(nextHz);
         updateFreqReadout();
         repaint();
@@ -334,6 +333,7 @@ void DualEqKnob::stepSemitones(float deltaSemitones) {
     const float nextNorm = std::clamp(param->convertTo0to1(freqHz_) + deltaSemitones * semitoneStep, 0.0f, 1.0f);
     const float nextHz = param->convertFrom0to1(nextNorm);
     freqHz_ = nextHz;
+    static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
     freqAttachment_->setValueAsCompleteGesture(nextHz);
     updateFreqReadout();
     repaint();
@@ -451,6 +451,21 @@ void DualEqKnob::mouseExit(const juce::MouseEvent&) {
     repaint();
 }
 
+void DualEqKnob::refreshMidiCc(const MidiCcMapping& mapping) {
+    if (!dbReadout_.isBeingEdited()) {
+        const double gain = dbSlider_.getValue();
+        refreshMidiCcControl(dbSlider_, dbId_, state_, mapping);
+        if (!juce::approximatelyEqual(dbSlider_.getValue(), gain)) dbSlider_.onValueChange();
+    }
+    if (draggingFreq_ || freqReadout_.isBeingEdited()) return;
+    const float hz = mapping.valueFor(freqId_);
+    if (!juce::approximatelyEqual(hz, freqHz_)) {
+        freqHz_ = hz;
+        updateFreqReadout();
+        repaint();
+    }
+}
+
 void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
     if (event.eventComponent == &freqReadout_) {
         if (event.mods.isPopupMenu() && freqAttachment_ != nullptr) {
@@ -459,13 +474,18 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
             const auto [minMidi, maxMidi] = opensmacker::params::eqBandMidiLimits(freqId_);
             const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
             auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
+            juce::PopupMenu midiCc;
+            static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.addMenuItems(midiCc, freqId_);
+            menu.addSubMenu("MIDI CC", midiCc);
             menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&freqReadout_),
                 [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi](int itemId) {
                     if (safe == nullptr) return;
+                    if (static_cast<OpenSmackerProcessor&>(safe->state_.processor).midiCc.applyMenuItem(safe->freqId_, itemId)) return;
                     const auto midi = suite::eq::midiFromNoteItem(itemId, 1, minMidi, maxMidi);
                     if (!midi || safe->freqAttachment_ == nullptr) return;
                     const float hz = suite::eq::noteToHz(*midi);
                     safe->freqHz_ = hz;
+                    static_cast<OpenSmackerProcessor&>(safe->state_.processor).midiCc.clearOverrideFor(safe->freqId_);
                     safe->freqAttachment_->setValueAsCompleteGesture(hz);
                     safe->updateFreqReadout();
                     safe->repaint();
@@ -474,11 +494,13 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
         return;
     }
     if (event.mods.isPopupMenu()) {
-        if (onPopupMenu_)
-            onPopupMenu_(hitsOuterRing(event.position) ? freqId_ : dbId_, event);
+        if (onPopupMenu_) {
+            const bool frequency = event.eventComponent != &dbReadout_ && hitsOuterRing(event.position);
+            onPopupMenu_(frequency ? freqId_ : dbId_, event);
+        }
         return;
     }
-    if (!hitsOuterRing(event.position)) return;
+    if (event.eventComponent == &dbReadout_ || !hitsOuterRing(event.position)) return;
     grabKeyboardFocus();
     auto* param = state_.getParameter(freqId_);
     if (param == nullptr || freqAttachment_ == nullptr) return;
@@ -511,11 +533,13 @@ void DualEqKnob::mouseUp(const juce::MouseEvent&) {
 }
 
 void DualEqKnob::mouseDoubleClick(const juce::MouseEvent& event) {
-    if (event.eventComponent == &freqReadout_ || !hitsOuterRing(event.position) || freqAttachment_ == nullptr) return;
+    if (event.mods.isPopupMenu()) return;
+    if (event.eventComponent != this || !hitsOuterRing(event.position) || freqAttachment_ == nullptr) return;
     auto* param = state_.getParameter(freqId_);
     if (param == nullptr) return;
     const float defaultHz = param->convertFrom0to1(param->getDefaultValue());
     freqHz_ = defaultHz;
+    static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
     freqAttachment_->setValueAsCompleteGesture(defaultHz);
     updateFreqReadout();
     repaint();

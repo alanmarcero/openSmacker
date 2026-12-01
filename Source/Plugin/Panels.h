@@ -22,6 +22,7 @@ class SmackerStagePanel : public juce::Component, private juce::Timer {
 public:
     explicit SmackerStagePanel(OpenSmackerProcessor& processor);
     void paint(juce::Graphics& g) override;
+    void mouseDown(const juce::MouseEvent& event) override;
     void resized() override;
     void timerCallback() override;
 private:
@@ -115,6 +116,7 @@ private:
     std::vector<float> weights_;
     bool advancedMode_ = false;
     uint64_t lastLockMask_ = 0;
+    MidiCcControlBindings midiCcControls_;
 };
 
 class SmackSynthPanel : public juce::Component {

@@ -5,6 +5,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <utility>
 
+class MidiCcMapping;
+
 namespace opensmacker::params {
 
 // Pre-Strike Flam / Drag Roll
@@ -126,6 +128,7 @@ inline constexpr const char* kMidiCcWire = "midi_cc_wire";
 inline constexpr const char* kMidiCcTransient = "midi_cc_transient";
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-opensmacker::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts);
+opensmacker::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts,
+                                     const MidiCcMapping* midiCc = nullptr);
 
 } // namespace opensmacker::params
