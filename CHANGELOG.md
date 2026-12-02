@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.8.7
+
+- Makes host-synced roll hits repeatable after seeks.
+- Adds right-click MIDI CC parameter assignments saved with the session.
+
 ## v2.8.6
 
 - Synchronizes locked WAV cache access across audio and UI threads and avoids audio-thread capture allocations.
