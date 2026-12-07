@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.8.8
+
+- Unifies parameter locking across all parameters under a single Right/Alt-click `Lock Param` menu item (checked when enabled) and removes separate lock icons and section locks.
+- Adds a Value submenu alongside MIDI CC in knob/control right-click menus.
+
 ## v2.8.7
 
 - Makes host-synced roll hits repeatable after seeks.
