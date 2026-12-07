@@ -89,8 +89,7 @@ OpenSmackerEditor::OpenSmackerEditor(OpenSmackerProcessor& processorToEdit)
     std::ranges::for_each(titles, [](const auto& entry) { entry.first->setTitle(entry.second); });
     presetBox_.onChange = [this] { chooseProgram(presetBox_.getSelectedId() - 1); };
     presetBox_.onPopupMenu = [this](const juce::MouseEvent& event) {
-        opensmacker::ui::showParameterLockMenu(processor_, presetBox_, params::kPreset, event.getScreenPosition(),
-                                               [this] { syncLockBadges(); });
+        opensmacker::ui::showParameterLockMenu(processor_, presetBox_, params::kPreset, event.getScreenPosition());
     };
     prevPresetBtn_.onClick = [this] { chooseProgram((processor_.getCurrentProgram() + processor_.getNumPrograms() - 1) % processor_.getNumPrograms()); };
     nextPresetBtn_.onClick = [this] { chooseProgram((processor_.getCurrentProgram() + 1) % processor_.getNumPrograms()); };
@@ -110,21 +109,6 @@ OpenSmackerEditor::OpenSmackerEditor(OpenSmackerProcessor& processorToEdit)
              &stagePanel_, &synthPanel_, &effectsPanel_, &performancePanel_ })
         content_.addAndMakeVisible(child);
     addAndMakeVisible(suiteBar_);
-    auto makeLockBadge = [this](const char* paramId) {
-        auto badge = std::make_unique<opensmacker::ui::PadlockBadge>(
-            opensmacker::theme::kApricot, [this, paramId](const juce::MouseEvent& event) {
-                if (event.mods.isPopupMenu()) {
-                    opensmacker::ui::showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(),
-                                                           [this] { syncLockBadges(); });
-                    return;
-                }
-                processor_.setParamLocked(paramId, false);
-                syncLockBadges();
-            });
-        content_.addChildComponent(*badge);
-        return badge;
-    };
-    presetLockBadge_ = makeLockBadge(params::kPreset);
     addAndMakeVisible(content_);
     content_.setBounds(0, 0, suite::kDefaultEditorWidth, suite::kDefaultEditorHeight);
     setWantsKeyboardFocus(true);
@@ -260,23 +244,10 @@ void OpenSmackerEditor::syncSuiteButtons() {
     suiteBar_.setAbSlotB(processor_.abSlot() == 1);
 }
 
-void OpenSmackerEditor::syncLockBadges() {
-    if (presetLockBadge_ != nullptr) {
-        const bool locked = processor_.isParamLocked(params::kPreset);
-        presetLockBadge_->setVisible(locked);
-        if (locked) {
-            const auto b = presetBox_.getBounds();
-            presetLockBadge_->setBounds(b.getRight() - 34, b.getY() + 2, 12, 13);
-            presetLockBadge_->toFront(false);
-        }
-    }
-}
-
 void OpenSmackerEditor::timerCallback() {
     if (!artBounds_.isEmpty())
         content_.repaint(artBounds_);
     syncPresetBox();
-    syncLockBadges();
     syncSuiteButtons();
 }
 
@@ -379,5 +350,4 @@ void OpenSmackerEditor::layoutContent() {
         presetBrowser_->setBounds(browser);
         presetBrowser_->toFront(false);
     }
-    syncLockBadges();
 }

@@ -12,8 +12,6 @@ OpenSmackerProcessor::OpenSmackerProcessor()
           .withOutput("Wires", juce::AudioChannelSet::stereo(), false)
           .withOutput("Transient", juce::AudioChannelSet::stereo(), false)),
       parameters(*this, nullptr, "PARAMETERS", opensmacker::params::createParameterLayout()) {
-    for (auto& locked : sectionLocks_)
-        locked.store(false, std::memory_order_relaxed);
     for (auto* param : getParameters()) {
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param))
             paramLocks_.emplace(ranged->getParameterID().toStdString(), false);
@@ -55,19 +53,6 @@ opensmacker::core::EngineSettings OpenSmackerProcessor::currentSettings(const Mi
 
 bool OpenSmackerProcessor::frozenHitPlays() const noexcept {
     return displayLockedIn.load() && midiCc.valueFor(opensmacker::params::kAmpEnabled) < 0.5f;
-}
-
-bool OpenSmackerProcessor::isSectionLocked(opensmacker::presets::Section section) const noexcept {
-    const auto index = static_cast<size_t>(section);
-    return index < sectionLocks_.size() && sectionLocks_[index].load(std::memory_order_relaxed);
-}
-
-void OpenSmackerProcessor::setSectionLocked(opensmacker::presets::Section section, bool locked) {
-    const auto index = static_cast<size_t>(section);
-    if (index >= sectionLocks_.size())
-        return;
-    sectionLocks_[index].store(locked, std::memory_order_relaxed);
-    parameters.state.setProperty("section_lock_" + juce::String(static_cast<int>(index)), locked, nullptr);
 }
 
 bool OpenSmackerProcessor::isParamLocked(const juce::String& paramId) const noexcept {
@@ -318,10 +303,7 @@ void OpenSmackerProcessor::setCurrentProgram(int index) {
     if (index >= 0 && index < static_cast<int>(presets.size())) {
         currentProgram_ = index;
         synthModel_.store(2);
-        opensmacker::presets::SectionLocks locks{};
-        for (size_t i = 0; i < locks.size(); ++i)
-            locks[i] = sectionLocks_[i].load(std::memory_order_relaxed);
-        opensmacker::presets::apply(presets[static_cast<size_t>(index)], parameters, locks,
+        opensmacker::presets::apply(presets[static_cast<size_t>(index)], parameters,
                                     [this](const juce::String& id) { return isParamLocked(id); });
         if (!isParamLocked(opensmacker::params::kPreset)) {
             if (auto* param = parameters.getParameter(opensmacker::params::kPreset)) {
@@ -338,9 +320,6 @@ juce::ValueTree OpenSmackerProcessor::copySoundState(bool includeWav) {
     state.setProperty("factoryBank", 2, nullptr);
     state.setProperty("synthModel", synthModel_.load(std::memory_order_relaxed), nullptr);
     state.setProperty("presetEdited", presetEdited_.load(), nullptr);
-    std::ranges::for_each(std::views::iota(size_t{ 0 }, sectionLocks_.size()), [this, &state](size_t i) {
-        state.setProperty("section_lock_" + juce::String(static_cast<int>(i)), sectionLocks_[i].load(std::memory_order_relaxed), nullptr);
-    });
     juce::StringArray lockedParamIds;
     for (const auto& [id, locked] : paramLocks_) {
         if (locked.load(std::memory_order_relaxed))
@@ -404,14 +383,6 @@ void OpenSmackerProcessor::applySoundState(const juce::ValueTree& incoming, bool
 
     parameters.replaceState(state);
     presetEdited_.store(edited);
-    // In earlier saves, locks 0 and 5 also covered the cards added later.
-    constexpr std::array<int, 9> coveringLock{ 0, 1, 2, 3, 4, 5, 0, 5, 0 };
-    static_assert(coveringLock.size() == static_cast<size_t>(opensmacker::presets::Section::Count));
-    for (size_t i = 0; i < sectionLocks_.size(); ++i) {
-        const auto earlier = state.getProperty("section_lock_" + juce::String(coveringLock[i]), false);
-        sectionLocks_[i].store(state.getProperty("section_lock_" + juce::String(static_cast<int>(i)), earlier),
-                               std::memory_order_relaxed);
-    }
     const auto lockedProp = state.getProperty("locked_params").toString();
     juce::StringArray lockedIds;
     if (lockedProp.isNotEmpty())

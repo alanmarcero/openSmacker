@@ -9,7 +9,7 @@ public:
     using Widget::Widget;
 
     void mouseDown(const juce::MouseEvent& event) override {
-        popupClick_ = event.mods.isPopupMenu();
+        popupClick_ = event.mods.isPopupMenu() || event.mods.isAltDown();
         if (!popupClick_) Widget::mouseDown(event);
     }
 
@@ -22,7 +22,7 @@ public:
     }
 
     void mouseDoubleClick(const juce::MouseEvent& event) override {
-        if (!event.mods.isPopupMenu()) Widget::mouseDoubleClick(event);
+        if (!event.mods.isPopupMenu() && !event.mods.isAltDown()) Widget::mouseDoubleClick(event);
     }
 
 private:
@@ -113,7 +113,7 @@ private:
 
     void mouseDown(const juce::MouseEvent& event) override
     {
-        if (!event.mods.isPopupMenu()) return;
+        if (!event.mods.isPopupMenu() && !event.mods.isAltDown()) return;
         for (const auto& binding : bindings_) {
             auto* control = binding.control.getComponent();
             if (control != nullptr && binding.showPopup

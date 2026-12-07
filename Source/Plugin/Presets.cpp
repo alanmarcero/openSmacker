@@ -197,42 +197,9 @@ size_t familyForProgram(int program) noexcept {
     return bank[static_cast<size_t>(program)].family;
 }
 
-namespace {
-Section sectionFor(const juce::String& id) {
-    if (id == kPreBursts || id == kPreSpread || id == kPreDecay || id == kPreJitter || id == kFlamSpread || id == kPreLevel)
-        return Section::PreStrike;
-    if (id == kNoiseType || id == kNoiseAttack || id == kNoiseHold || id == kNoiseDecay || id == kNoiseCurve
-        || id == kNoiseHPF || id == kNoiseLPF         || id == kNoiseStereoWidth || id == kNoiseLevel
-        || id == kWireTension)
-        return Section::WiresAir;
-    if (id == kClickType || id == kClickLevel || id == kClickFreq)
-        return Section::Transient;
-    if (id == kTransientHPF || id == kTransientLPF)
-        return Section::Transient;
-    if (id == kDistType || id == kDistDrive || id == kDistTone || id == kDistMix || id == kCompThresh || id == kCompRatio
-        || id == kCompAttack || id == kCompRelease || id == kCompMakeup || id == kCompMix)
-        return Section::SaturationDynamics;
-    if (id == kReverbSize || id == kReverbDecay || id == kReverbDamp || id == kReverbGate || id == kReverbMix || id == kEchoMix
-        || id == kReverseMode || id == kReverseMix || id == kLockIn)
-        return Section::Space;
-    if (id == kEqLowFreq || id == kEqLowDb || id == kEqMidFreq || id == kEqMidDb || id == kEqHighFreq || id == kEqHighDb
-        || id == kStereoWidth || id == kOutputGain || id == kLimiterCeiling || id == kLimiterRelease || id == kLimiterEnabled)
-        return Section::Output;
-    if (id == kAmpEnabled || id == kAmpAttack || id == kAmpDecay || id == kAmpSustain || id == kAmpRelease)
-        return Section::Envelope;
-    if (id == kToneQ || id == kTonePitchDecay || id == kBodyHPF || id == kBodyLPF)
-        return Section::BodyDetail;
-    return Section::VoiceTuning;
-}
-} // namespace
-
 void apply(const FactoryPreset& preset, juce::AudioProcessorValueTreeState& state,
-           const SectionLocks& locks,
            const std::function<bool(const juce::String&)>& isParamLocked) {
     for (const auto& [paramId, value] : preset.values) {
-        const auto section = sectionFor(paramId);
-        if (locks[static_cast<size_t>(section)])
-            continue;
         if (isParamLocked && isParamLocked(paramId))
             continue;
         if (auto* param = state.getParameter(paramId))

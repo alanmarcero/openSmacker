@@ -11,20 +11,14 @@
 namespace opensmacker::ui {
 
 void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& target,
-                           const juce::String& paramId, juce::Point<int> screenPos,
-                           std::function<void()> onChanged) {
+                           const juce::String& paramId, juce::Point<int> screenPos) {
     auto* param = processor.parameters.getParameter(paramId);
     if (param == nullptr)
         return;
-    const auto name = param->getName(64);
     const bool locked = processor.isParamLocked(paramId);
 
     juce::PopupMenu menu;
-    menu.addItem(1, (locked ? "Unlock " : "Lock ") + name);
-    if (processor.hasLockedParams()) {
-        menu.addSeparator();
-        menu.addItem(2, "Unlock all parameters");
-    }
+    menu.addItem(1, "Lock Param", true, locked);
 
     juce::PopupMenu midiCc;
     processor.midiCc.addMenuItems(midiCc, paramId);
@@ -37,24 +31,14 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& tar
 
     juce::Component::SafePointer<juce::Component> safeTarget(&target);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
-                       [safeTarget, &processor, paramId, locked, values = std::move(valueItems),
-                        changedCallback = std::move(onChanged)](int result) {
-                           if (safeTarget == nullptr)
+                       [safeTarget, &processor, paramId, locked, values = std::move(valueItems)](int result) {
+                           if (safeTarget == nullptr || result <= 0)
                                return;
                            if (processor.midiCc.applyMenuItem(paramId, result)
                                || processor.midiCc.applyValueMenuItem(paramId, result, values))
                                return;
-                           if (result == 1) {
+                           if (result == 1)
                                processor.setParamLocked(paramId, !locked);
-                               if (changedCallback)
-                                   changedCallback();
-                               return;
-                           }
-                           if (result == 2) {
-                               processor.unlockAllParams();
-                               if (changedCallback)
-                                   changedCallback();
-                           }
                        });
 }
 
@@ -186,34 +170,23 @@ SmackerStagePanel::SmackerStagePanel(OpenSmackerProcessor& processor)
         freeze_.setValueAsCompleteGesture(0.0f);
     };
     unfreeze_.onPopupMenu = [this](const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, unfreeze_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
+        showParameterLockMenu(processor_, unfreeze_, params::kLockIn, event.getScreenPosition());
     };
     addChildComponent(unfreeze_);
-    unfreezeLockBadge_ = std::make_unique<PadlockBadge>(theme::kApricot, [this](const juce::MouseEvent& event) {
-        if (event.mods.isPopupMenu()) {
-            showParameterLockMenu(processor_, *unfreezeLockBadge_, params::kLockIn, event.getScreenPosition(), [this] { syncLockBadge(); });
-            return;
-        }
-        processor_.setParamLocked(params::kLockIn, false);
-        syncLockBadge();
-    });
-    addChildComponent(*unfreezeLockBadge_);
     startTimerHz(12);
 }
 
 void SmackerStagePanel::timerCallback() {
     unfreeze_.setVisible(processor_.frozenHitPlays());
-    syncLockBadge();
     if (isShowing()) repaint();
 }
 
 void SmackerStagePanel::resized() {
     unfreeze_.setBounds(getLocalBounds().removeFromRight(136).reduced(16, 0).withTrimmedTop(36).withHeight(36));
-    syncLockBadge();
 }
 
 void SmackerStagePanel::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && event.x < kStageVoiceWidth)
+    if ((event.mods.isPopupMenu() || event.mods.isAltDown()) && event.x < kStageVoiceWidth)
         showParameterLockMenu(processor_, *this, params::kVoiceMode, event.getScreenPosition());
 }
 
@@ -291,18 +264,6 @@ void SmackerStagePanel::paint(juce::Graphics& g) {
     g.setColour(theme::kApricot);
     g.fillPath(wave);
     g.drawHorizontalLine(juce::roundToInt(middle), bounds.getX(), bounds.getRight());
-}
-
-void SmackerStagePanel::syncLockBadge() {
-    if (unfreezeLockBadge_ == nullptr)
-        return;
-    const bool show = unfreeze_.isVisible() && processor_.isParamLocked(params::kLockIn);
-    unfreezeLockBadge_->setVisible(show);
-    if (show) {
-        const auto b = unfreeze_.getBounds();
-        unfreezeLockBadge_->setBounds(b.getRight() - 14, b.getY() + 2, 12, 13);
-        unfreezeLockBadge_->toFront(false);
-    }
 }
 
 juce::String inactiveReason(const juce::AudioProcessorValueTreeState& state, const juce::String& id, bool frozenHitPlays) {
@@ -421,115 +382,21 @@ void PeakMeter::paint(juce::Graphics& g) {
 }
 
 ParameterCard::ParameterCard(OpenSmackerProcessor& processor, juce::String title,
-                             presets::Section section, juce::Colour accent, bool lockable)
-    : processor_(processor), title_(std::move(title)), section_(section), accent_(accent), lockable_(lockable),
+                             presets::Section, juce::Colour accent, bool)
+    : processor_(processor), title_(std::move(title)), accent_(accent),
       midiCcControls_(processor.parameters, processor.midiCc) {
-    lockButton_.setClickingTogglesState(false);
-    lockButton_.setColour(juce::TextButton::buttonColourId, theme::kKnobBody);
-    lockButton_.setColour(juce::TextButton::textColourOffId, theme::kTextDim);
-    lockButton_.setTitle("Lock " + title_);
-    lockButton_.setTooltip("Keep the " + title_ + " values when you load a preset. The controls stay editable.");
-    lockButton_.onClick = [this] {
-        processor_.setSectionLocked(section_, !processor_.isSectionLocked(section_));
-        syncLockButton();
-    };
-    addAndMakeVisible(lockButton_);
-    lockButton_.setVisible(lockable_);
-    syncLockButton();
     startTimerHz(10);
 }
 
 void ParameterCard::timerCallback() {
     if (!isShowing())
         return;
-    syncLockButton();
     dimInactiveControls();
-    uint64_t mask = 0;
-    uint64_t bit = 1;
-    for (const auto& activity : activity_) {
-        if (processor_.isParamLocked(activity.id))
-            mask |= bit;
-        bit <<= 1;
-        if (activity.secondaryId.isNotEmpty()) {
-            if (processor_.isParamLocked(activity.secondaryId))
-                mask |= bit;
-            bit <<= 1;
-        }
-    }
-    if (mask != lastLockMask_) {
-        lastLockMask_ = mask;
-        syncLockBadges();
-    }
 }
 
 void ParameterCard::visibilityChanged() {
-    if (isVisible()) {
-        syncLockButton();
+    if (isVisible())
         dimInactiveControls();
-        syncLockBadges();
-    }
-}
-
-void ParameterCard::syncLockButton() {
-    if (!lockable_)
-        return;
-    const bool locked = processor_.isSectionLocked(section_);
-    const auto text = locked ? "Locked" : "Lock";
-    const auto bg = locked ? accent_ : theme::kKnobBody;
-    const auto fg = locked ? theme::kInk : theme::kTextDim;
-    if (lockButton_.getButtonText() != text)
-        lockButton_.setButtonText(text);
-    if (lockButton_.findColour(juce::TextButton::buttonColourId) != bg)
-        lockButton_.setColour(juce::TextButton::buttonColourId, bg);
-    if (lockButton_.findColour(juce::TextButton::textColourOffId) != fg)
-        lockButton_.setColour(juce::TextButton::textColourOffId, fg);
-}
-
-std::unique_ptr<PadlockBadge> ParameterCard::makeLockBadge(const juce::String& paramId, juce::Colour accent) {
-    auto badge = std::make_unique<PadlockBadge>(accent, [this, paramId](const juce::MouseEvent& event) {
-        if (event.mods.isPopupMenu()) {
-            showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
-            return;
-        }
-        processor_.setParamLocked(paramId, false);
-        syncLockBadges();
-    });
-    addChildComponent(*badge);
-    return badge;
-}
-
-void ParameterCard::syncLockBadges() {
-    for (auto& activity : activity_) {
-        const bool visible = activity.control != nullptr && activity.control->isVisible();
-        const auto b = visible ? activity.control->getBounds() : juce::Rectangle<int>{};
-        if (activity.secondaryId.isNotEmpty()) {
-            const bool showPrimary = visible && processor_.isParamLocked(activity.id);
-            if (activity.primaryBadge != nullptr) {
-                activity.primaryBadge->setVisible(showPrimary);
-                if (showPrimary) {
-                    activity.primaryBadge->setBounds(b.getX() + 1, b.getY() + 1, 12, 13);
-                    activity.primaryBadge->toFront(false);
-                }
-            }
-            const bool showSecondary = visible && processor_.isParamLocked(activity.secondaryId);
-            if (activity.secondaryBadge != nullptr) {
-                activity.secondaryBadge->setVisible(showSecondary);
-                if (showSecondary) {
-                    activity.secondaryBadge->setBounds(b.getX() + 1, b.getBottom() - 14, 12, 13);
-                    activity.secondaryBadge->toFront(false);
-                }
-            }
-            continue;
-        }
-        const bool showPrimary = visible && processor_.isParamLocked(activity.id);
-        if (activity.primaryBadge != nullptr) {
-            activity.primaryBadge->setVisible(showPrimary);
-            if (showPrimary) {
-                activity.primaryBadge->setBounds(b.getRight() - 14, b.getY() + 2, 12, 13);
-                activity.primaryBadge->toFront(false);
-            }
-        }
-    }
 }
 
 void ParameterCard::dimInactiveControls() {
@@ -556,7 +423,7 @@ void ParameterCard::addParameter(const juce::String& id, const juce::String& tit
     std::unique_ptr<juce::Component> component;
     auto& state = processor_.parameters;
     auto popup = [this, id](const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, *this, id, event.getScreenPosition(), [this] { syncLockBadges(); });
+        showParameterLockMenu(processor_, *this, id, event.getScreenPosition());
     };
     if (auto* parameter = state.getParameter(id); dynamic_cast<juce::AudioParameterChoice*>(parameter) != nullptr || id == params::kAmpEnabled) {
         auto choice = std::make_unique<Choice>(state, id, title, accent_);
@@ -578,7 +445,7 @@ void ParameterCard::addParameter(const juce::String& id, const juce::String& tit
     setTooltipDeep(*component, tip);
     addAndMakeVisible(*component);
     controls_.push_back(std::move(component));
-    activity_.push_back({ controls_.back().get(), id, tip, {}, {}, makeLockBadge(id, accent_), {} });
+    activity_.push_back({ controls_.back().get(), id, tip, {} });
 }
 
 void ParameterCard::addParameters(std::initializer_list<ControlSpec> specs) {
@@ -589,20 +456,19 @@ void ParameterCard::addDualEq(const juce::String& freqId, const juce::String& db
                               const juce::String& title, juce::Colour freqAccent, const juce::String& tip) {
     auto knob = std::make_unique<DualEqKnob>(processor_.parameters, freqId, dbId, title, accent_, freqAccent);
     knob->setOnPopupMenu([this](const juce::String& paramId, const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition(), [this] { syncLockBadges(); });
+        showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition());
     });
     midiCcControls_.bind(knob->slider(), dbId, false);
     setTooltipDeep(*knob, tip);
     addAndMakeVisible(*knob);
     controls_.push_back(std::move(knob));
-    activity_.push_back({ controls_.back().get(), dbId, tip, {}, freqId,
-                          makeLockBadge(dbId, accent_), makeLockBadge(freqId, theme::kApricot) });
+    activity_.push_back({ controls_.back().get(), dbId, tip, {} });
 }
 
 void ParameterCard::addControl(std::unique_ptr<juce::Component> control, const juce::String& id, const juce::String& tip) {
     addAndMakeVisible(*control);
     if (id.isNotEmpty())
-        activity_.push_back({ control.get(), id, tip, {}, {}, makeLockBadge(id, accent_), {} });
+        activity_.push_back({ control.get(), id, tip, {} });
     controls_.push_back(std::move(control));
 }
 
@@ -629,13 +495,12 @@ void ParameterCard::paint(juce::Graphics& g) {
         static_cast<float>(heading.getHeight() - 4)), 1.5f);
     g.setColour(theme::kText);
     g.setFont(juce::FontOptions(17.5f, juce::Font::bold));
-    g.drawText(title_, heading.withTrimmedLeft(10).withTrimmedRight(lockable_ ? 82 : 8), juce::Justification::centredLeft, true);
+    g.drawText(title_, heading.withTrimmedLeft(10).withTrimmedRight(8), juce::Justification::centredLeft, true);
 }
 
 void ParameterCard::resized() {
     auto area = getLocalBounds();
-    auto header = area.removeFromTop(42).reduced(8, 2);
-    lockButton_.setBounds(lockable_ ? header.removeFromRight(76) : juce::Rectangle<int>{});
+    area.removeFromTop(42);
     area = area.reduced(8, 4);
     const int gap = 4;
     size_t controlIndex = 0;
@@ -651,7 +516,6 @@ void ParameterCard::resized() {
             controls_[i]->setBounds(x, area.getY(), w, area.getHeight());
             x += w + gap;
         });
-        syncLockBadges();
         return;
     }
 
@@ -723,7 +587,6 @@ void ParameterCard::resized() {
     }
     for (; controlIndex < controls_.size(); ++controlIndex)
         controls_[controlIndex]->setVisible(false);
-    syncLockBadges();
 }
 
 SmackSynthPanel::SmackSynthPanel(OpenSmackerProcessor& processor)

@@ -11,21 +11,6 @@ namespace opensmacker::ui {
 using Apvts = juce::AudioProcessorValueTreeState;
 using PopupCallback = std::function<void(const juce::MouseEvent&)>;
 
-void drawPadlockIcon(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour accent);
-
-class PadlockBadge final : public juce::Component, public juce::SettableTooltipClient {
-public:
-    PadlockBadge(juce::Colour accent, std::function<void(const juce::MouseEvent&)> onAction);
-    void setAccent(juce::Colour accent) noexcept { accent_ = accent; }
-    void paint(juce::Graphics& g) override;
-    void mouseDown(const juce::MouseEvent& event) override;
-    void mouseUp(const juce::MouseEvent& event) override;
-
-private:
-    juce::Colour accent_;
-    std::function<void(const juce::MouseEvent&)> onAction_;
-};
-
 class PopupSlider : public MidiCcPopupGuard<juce::Slider> {
 public:
     using MidiCcPopupGuard<juce::Slider>::MidiCcPopupGuard;
@@ -33,9 +18,9 @@ public:
     void mouseDown(const juce::MouseEvent& event) override;
 };
 
-class PopupComboBox : public juce::ComboBox {
+class PopupComboBox : public MidiCcPopupGuard<juce::ComboBox> {
 public:
-    using juce::ComboBox::ComboBox;
+    using MidiCcPopupGuard<juce::ComboBox>::MidiCcPopupGuard;
     PopupCallback onPopupMenu;
     void setActiveItemId(int itemId) noexcept { activeItemId_ = itemId; }
     void mouseDown(const juce::MouseEvent& event) override;

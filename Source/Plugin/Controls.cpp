@@ -7,62 +7,22 @@
 
 namespace opensmacker::ui {
 
-void drawPadlockIcon(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour accent) {
-    const auto box = bounds.reduced(0.5f);
-    g.setColour(theme::kInk.withAlpha(0.88f));
-    g.fillRoundedRectangle(box.expanded(1.5f), 3.0f);
-
-    const float w = box.getWidth();
-    const float h = box.getHeight();
-    const float shackleW = w * 0.56f;
-    const float shackleH = h * 0.42f;
-    const float cx = box.getCentreX();
-
-    juce::Path shackle;
-    shackle.addArc(cx - shackleW * 0.5f, box.getY() + 0.5f, shackleW, shackleH * 1.4f,
-                   -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
-    g.setColour(accent);
-    g.strokePath(shackle, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    const auto body = juce::Rectangle<float>(box.getX() + w * 0.14f, box.getY() + h * 0.42f, w * 0.72f, h * 0.54f);
-    g.fillRoundedRectangle(body, 1.8f);
-
-    g.setColour(theme::kInk);
-    g.fillEllipse(cx - 1.1f, body.getCentreY() - 1.1f, 2.2f, 2.2f);
+namespace {
+bool isContextMenuTrigger(const juce::MouseEvent& event) noexcept {
+    return event.mods.isPopupMenu() || event.mods.isAltDown();
 }
-
-PadlockBadge::PadlockBadge(juce::Colour accent, std::function<void(const juce::MouseEvent&)> onAction)
-    : accent_(accent), onAction_(std::move(onAction)) {
-    setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    setTooltip("Click to unlock parameter, or right-click for lock options.");
-}
-
-void PadlockBadge::paint(juce::Graphics& g) {
-    drawPadlockIcon(g, getLocalBounds().toFloat(), accent_);
-}
-
-void PadlockBadge::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onAction_)
-        onAction_(event);
-}
-
-void PadlockBadge::mouseUp(const juce::MouseEvent& event) {
-    if (!event.mods.isPopupMenu() && event.mouseWasClicked() && onAction_)
-        onAction_(event);
-}
+} // namespace
 
 void PopupSlider::mouseDown(const juce::MouseEvent& event) {
     MidiCcPopupGuard<juce::Slider>::mouseDown(event);
-    if (event.mods.isPopupMenu() && onPopupMenu)
+    if (isContextMenuTrigger(event) && onPopupMenu)
         onPopupMenu(event);
 }
 
 void PopupComboBox::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onPopupMenu) {
+    MidiCcPopupGuard<juce::ComboBox>::mouseDown(event);
+    if (isContextMenuTrigger(event) && onPopupMenu)
         onPopupMenu(event);
-        return;
-    }
-    juce::ComboBox::mouseDown(event);
 }
 
 void PopupComboBox::showPopup() {
@@ -89,7 +49,7 @@ void PopupComboBox::showPopup() {
 
 void PopupTextButton::mouseDown(const juce::MouseEvent& event) {
     MidiCcPopupGuard<juce::TextButton>::mouseDown(event);
-    if (event.mods.isPopupMenu() && onPopupMenu)
+    if (isContextMenuTrigger(event) && onPopupMenu)
         onPopupMenu(event);
 }
 
@@ -129,7 +89,7 @@ void Knob::setOnPopupMenu(PopupCallback callback) {
 }
 
 void Knob::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onPopupMenu_)
+    if (isContextMenuTrigger(event) && onPopupMenu_)
         onPopupMenu_(event);
 }
 
@@ -182,7 +142,7 @@ void Choice::setOnPopupMenu(PopupCallback callback) {
 }
 
 void Choice::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onPopupMenu_)
+    if (isContextMenuTrigger(event) && onPopupMenu_)
         onPopupMenu_(event);
 }
 
@@ -225,7 +185,7 @@ void Toggle::setOnPopupMenu(PopupCallback callback) {
 }
 
 void Toggle::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu() && onPopupMenu_)
+    if (isContextMenuTrigger(event) && onPopupMenu_)
         onPopupMenu_(event);
 }
 
@@ -468,13 +428,18 @@ void DualEqKnob::refreshMidiCc(const MidiCcMapping& mapping) {
 
 void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
     if (event.eventComponent == &freqReadout_) {
-        if (event.mods.isPopupMenu() && freqAttachment_ != nullptr) {
+        if (isContextMenuTrigger(event) && freqAttachment_ != nullptr) {
             auto* param = state_.getParameter(freqId_);
             if (param == nullptr) return;
             const auto [minMidi, maxMidi] = opensmacker::params::eqBandMidiLimits(freqId_);
             const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
             auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
-            auto& mapping = static_cast<OpenSmackerProcessor&>(state_.processor).midiCc;
+            auto& processor = static_cast<OpenSmackerProcessor&>(state_.processor);
+            auto& mapping = processor.midiCc;
+            const bool locked = processor.isParamLocked(freqId_);
+            menu.addSeparator();
+            constexpr int lockItemId = 100000;
+            menu.addItem(lockItemId, "Lock Param", true, locked);
             juce::PopupMenu midiCc;
             mapping.addMenuItems(midiCc, freqId_);
             menu.addSubMenu("MIDI CC", midiCc);
@@ -486,7 +451,12 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
                 [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi,
                  values = std::move(valueItems)](int itemId) {
                     if (safe == nullptr) return;
-                    auto& midiMapping = static_cast<OpenSmackerProcessor&>(safe->state_.processor).midiCc;
+                    auto& owner = static_cast<OpenSmackerProcessor&>(safe->state_.processor);
+                    if (itemId == lockItemId) {
+                        owner.setParamLocked(safe->freqId_, !owner.isParamLocked(safe->freqId_));
+                        return;
+                    }
+                    auto& midiMapping = owner.midiCc;
                     if (midiMapping.applyMenuItem(safe->freqId_, itemId)
                         || midiMapping.applyValueMenuItem(safe->freqId_, itemId, values))
                         return;
@@ -494,7 +464,7 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
                     if (!midi || safe->freqAttachment_ == nullptr) return;
                     const float hz = suite::eq::noteToHz(*midi);
                     safe->freqHz_ = hz;
-                    static_cast<OpenSmackerProcessor&>(safe->state_.processor).midiCc.clearOverrideFor(safe->freqId_);
+                    owner.midiCc.clearOverrideFor(safe->freqId_);
                     safe->freqAttachment_->setValueAsCompleteGesture(hz);
                     safe->updateFreqReadout();
                     safe->repaint();
@@ -502,7 +472,7 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
         }
         return;
     }
-    if (event.mods.isPopupMenu()) {
+    if (isContextMenuTrigger(event)) {
         if (onPopupMenu_) {
             const bool frequency = event.eventComponent != &dbReadout_ && hitsOuterRing(event.position);
             onPopupMenu_(frequency ? freqId_ : dbId_, event);
@@ -542,7 +512,7 @@ void DualEqKnob::mouseUp(const juce::MouseEvent&) {
 }
 
 void DualEqKnob::mouseDoubleClick(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu()) return;
+    if (isContextMenuTrigger(event)) return;
     if (event.eventComponent != this || !hitsOuterRing(event.position) || freqAttachment_ == nullptr) return;
     auto* param = state_.getParameter(freqId_);
     if (param == nullptr) return;

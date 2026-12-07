@@ -35,7 +35,6 @@ private:
     bool handleShortcut(const juce::KeyPress& key);
     void syncPresetBox();
     void syncSuiteButtons();
-    void syncLockBadges();
     void chooseProgram(int program);
     void openPresets();
 
@@ -45,7 +44,6 @@ private:
     std::unique_ptr<juce::Drawable> membrane_;
     std::array<juce::TextButton, 4> pages_;
     opensmacker::ui::PopupComboBox presetBox_;
-    std::unique_ptr<opensmacker::ui::PadlockBadge> presetLockBadge_;
     juce::TextButton prevPresetBtn_{ "<" }, nextPresetBtn_{ ">" };
     juce::TextButton auditionBtn_{ "Audition hit" }, viewToggleBtn_{ "Advanced controls" };
     suite::SuiteBar suiteBar_;

@@ -281,55 +281,6 @@ TEST_CASE("OpenSmackerProcessor saves and restores state information", "[plugin]
     REQUIRE(std::abs(p1 - p2) < 0.001f);
 }
 
-TEST_CASE("Section locks preserve preset values and restore with the session", "[plugin][preset_lock]") {
-    OpenSmackerProcessor source;
-    auto setValue = [&source](const char* id, float value) {
-        auto* parameter = source.parameters.getParameter(id);
-        REQUIRE(parameter != nullptr);
-        parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
-    };
-
-    source.setSectionLocked(opensmacker::presets::Section::VoiceTuning, true);
-    setValue(opensmacker::params::kToneDecay, 777.0f);
-    setValue(opensmacker::params::kNoiseLevel, 0.01f);
-    source.setCurrentProgram(2);
-    REQUIRE(std::abs(source.parameters.getRawParameterValue(opensmacker::params::kToneDecay)->load() - 777.0f) < 1.0f);
-    REQUIRE(source.parameters.getRawParameterValue(opensmacker::params::kNoiseLevel)->load() > 0.4f);
-
-    juce::MemoryBlock state;
-    source.getStateInformation(state);
-    OpenSmackerProcessor restored;
-    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
-    REQUIRE(restored.isSectionLocked(opensmacker::presets::Section::VoiceTuning));
-    REQUIRE_FALSE(restored.isSectionLocked(opensmacker::presets::Section::WiresAir));
-}
-
-TEST_CASE("Each card's Lock keeps only that card, and presets leave locked voice tuning alone", "[plugin][preset_lock]") {
-    using namespace opensmacker::params;
-    using opensmacker::presets::Section;
-    OpenSmackerProcessor processor;
-    const auto set = [&processor](const char* id, float value) {
-        auto* parameter = processor.parameters.getParameter(id);
-        parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
-    };
-    const auto value = [&processor](const char* id) { return processor.parameters.getRawParameterValue(id)->load(); };
-    set(kLimiterCeiling, -6.0f);
-    set(kLimiterRelease, 80.0f);
-    set(kLimiterEnabled, 0.0f);
-    set(kAmpAttack, 15.0f);
-    set(kToneDecay, 777.0f);
-    processor.setSectionLocked(Section::Output, true);
-    processor.setSectionLocked(Section::VoiceTuning, true);
-
-    processor.setCurrentProgram(5);
-
-    CHECK(value(kLimiterCeiling) == Catch::Approx(-6.0f));
-    CHECK(value(kLimiterRelease) == Catch::Approx(80.0f));
-    CHECK(value(kLimiterEnabled) < 0.5f);
-    CHECK(value(kAmpAttack) == Catch::Approx(0.2f));
-    CHECK(value(kToneDecay) == Catch::Approx(777.0f));
-}
-
 TEST_CASE("Incoming MIDI notes track pitch and octave from the preset root", "[plugin][midi][pitch]") {
     OpenSmackerProcessor processor;
     processor.setCurrentProgram(0);
@@ -351,34 +302,6 @@ TEST_CASE("Incoming MIDI notes track pitch and octave from the preset root", "[p
     REQUIRE(low > 0.01);
     REQUIRE(high > 0.01);
     CHECK(low != Catch::Approx(high).epsilon(0.02));
-}
-
-TEST_CASE("Sessions from before per-card locks keep the locks their cards showed", "[plugin][preset_lock][state]") {
-    using opensmacker::presets::Section;
-    OpenSmackerProcessor source;
-    auto tree = source.parameters.copyState();
-    tree.setProperty("factoryBank", 2, nullptr);
-    tree.setProperty("section_lock_0", true, nullptr);
-    tree.setProperty("section_lock_5", true, nullptr);
-    juce::MemoryBlock oldSession;
-    juce::AudioProcessor::copyXmlToBinary(*tree.createXml(), oldSession);
-    OpenSmackerProcessor restored;
-    restored.setStateInformation(oldSession.getData(), static_cast<int>(oldSession.getSize()));
-    CHECK(restored.isSectionLocked(Section::Envelope));
-    CHECK(restored.isSectionLocked(Section::BodyDetail));
-    CHECK(restored.isSectionLocked(Section::Output));
-    CHECK(restored.isSectionLocked(Section::Space));
-    CHECK_FALSE(restored.isSectionLocked(Section::SaturationDynamics));
-
-    OpenSmackerProcessor modern;
-    modern.setSectionLocked(Section::VoiceTuning, true);
-    juce::MemoryBlock session;
-    modern.getStateInformation(session);
-    OpenSmackerProcessor reopened;
-    reopened.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
-    CHECK(reopened.isSectionLocked(Section::VoiceTuning));
-    CHECK_FALSE(reopened.isSectionLocked(Section::Envelope));
-    CHECK_FALSE(reopened.isSectionLocked(Section::BodyDetail));
 }
 
 TEST_CASE("The MIDI page shows note names, Off and steppers, and Learn sets a CC slot", "[plugin][gui][midi]") {
@@ -488,7 +411,7 @@ TEST_CASE("Every slider, menu and button has a spoken title", "[plugin][gui][acc
     visit(*editor);
     CAPTURE(untitled.joinIntoString(", ").toStdString());
     CHECK(untitled.isEmpty());
-    CHECK(titled > 100);
+    CHECK(titled >= 95);
 }
 
 TEST_CASE("The peak meter shows the highest peak since its last read and latches clips", "[plugin][gui][meter]") {
@@ -691,11 +614,11 @@ TEST_CASE("OpenSmackerEditor captures each page in both view modes", "[plugin][g
     CHECK(processor.currentSettings().keyTracking == Catch::Approx(1.0f));
     click("Hit");
     (void) editor->createComponentSnapshot(editor->getLocalBounds());
-    click("Lock");
-    REQUIRE(processor.isSectionLocked(opensmacker::presets::Section::VoiceTuning));
+    processor.setParamLocked(opensmacker::params::kToneDecay, true);
+    REQUIRE(processor.isParamLocked(opensmacker::params::kToneDecay));
     (void) editor->createComponentSnapshot(editor->getLocalBounds());
-    click("Locked");
-    REQUIRE_FALSE(processor.isSectionLocked(opensmacker::presets::Section::VoiceTuning));
+    processor.setParamLocked(opensmacker::params::kToneDecay, false);
+    REQUIRE_FALSE(processor.isParamLocked(opensmacker::params::kToneDecay));
     const int program = processor.getCurrentProgram();
     click(">");
     CHECK(processor.getCurrentProgram() == program + 1);

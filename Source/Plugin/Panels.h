@@ -15,8 +15,7 @@ class OpenSmackerProcessor;
 namespace opensmacker::ui {
 
 void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& target,
-                           const juce::String& paramId, juce::Point<int> screenPos,
-                           std::function<void()> onChanged = {});
+                           const juce::String& paramId, juce::Point<int> screenPos);
 
 class SmackerStagePanel : public juce::Component, private juce::Timer {
 public:
@@ -27,10 +26,8 @@ public:
     void timerCallback() override;
 private:
     void updateWaveform(const core::SmackSynthSettings& settings);
-    void syncLockBadge();
     OpenSmackerProcessor& processor_;
     PopupTextButton unfreeze_{ "Unfreeze" };
-    std::unique_ptr<PadlockBadge> unfreezeLockBadge_;
     juce::ParameterAttachment freeze_;
     std::optional<core::SmackSynthSettings> lastSettings_;
     bool showsFrozenHit_ = false;
@@ -95,27 +92,17 @@ private:
         juce::String id;
         juce::String tip;
         juce::String reason;
-        juce::String secondaryId;
-        std::unique_ptr<PadlockBadge> primaryBadge;
-        std::unique_ptr<PadlockBadge> secondaryBadge;
     };
     void timerCallback() override;
     void visibilityChanged() override;
-    void syncLockButton();
-    void syncLockBadges();
-    std::unique_ptr<PadlockBadge> makeLockBadge(const juce::String& paramId, juce::Colour accent);
     OpenSmackerProcessor& processor_;
     juce::String title_;
-    presets::Section section_;
     juce::Colour accent_;
-    bool lockable_ = true;
-    juce::TextButton lockButton_{ "LOCK" };
     std::vector<std::unique_ptr<juce::Component>> controls_;
     std::vector<Activity> activity_;
     std::vector<int> basicRows_, advancedRows_;
     std::vector<float> weights_;
     bool advancedMode_ = false;
-    uint64_t lastLockMask_ = 0;
     MidiCcControlBindings midiCcControls_;
 };
 
