@@ -30,21 +30,31 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& tar
     processor.midiCc.addMenuItems(midiCc, paramId);
     menu.addSubMenu("MIDI CC", midiCc);
 
+    juce::PopupMenu valueMenu;
+    std::vector<float> valueItems;
+    processor.midiCc.addValueMenuItems(valueMenu, paramId, valueItems);
+    menu.addSubMenu("Value", valueMenu);
+
     juce::Component::SafePointer<juce::Component> safeTarget(&target);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
-                       [safeTarget, &processor, paramId, locked, changedCallback = std::move(onChanged)](int result) {
+                       [safeTarget, &processor, paramId, locked, values = std::move(valueItems),
+                        changedCallback = std::move(onChanged)](int result) {
                            if (safeTarget == nullptr)
                                return;
-                           if (processor.midiCc.applyMenuItem(paramId, result))
+                           if (processor.midiCc.applyMenuItem(paramId, result)
+                               || processor.midiCc.applyValueMenuItem(paramId, result, values))
                                return;
-                           if (result == 1)
+                           if (result == 1) {
                                processor.setParamLocked(paramId, !locked);
-                           else if (result == 2)
-                               processor.unlockAllParams();
-                           else
+                               if (changedCallback)
+                                   changedCallback();
                                return;
-                           if (changedCallback)
-                               changedCallback();
+                           }
+                           if (result == 2) {
+                               processor.unlockAllParams();
+                               if (changedCallback)
+                                   changedCallback();
+                           }
                        });
 }
 

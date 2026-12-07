@@ -474,13 +474,22 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
             const auto [minMidi, maxMidi] = opensmacker::params::eqBandMidiLimits(freqId_);
             const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
             auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
+            auto& mapping = static_cast<OpenSmackerProcessor&>(state_.processor).midiCc;
             juce::PopupMenu midiCc;
-            static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.addMenuItems(midiCc, freqId_);
+            mapping.addMenuItems(midiCc, freqId_);
             menu.addSubMenu("MIDI CC", midiCc);
+            juce::PopupMenu valueMenu;
+            std::vector<float> valueItems;
+            mapping.addValueMenuItems(valueMenu, freqId_, valueItems);
+            menu.addSubMenu("Value", valueMenu);
             menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&freqReadout_),
-                [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi](int itemId) {
+                [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi,
+                 values = std::move(valueItems)](int itemId) {
                     if (safe == nullptr) return;
-                    if (static_cast<OpenSmackerProcessor&>(safe->state_.processor).midiCc.applyMenuItem(safe->freqId_, itemId)) return;
+                    auto& midiMapping = static_cast<OpenSmackerProcessor&>(safe->state_.processor).midiCc;
+                    if (midiMapping.applyMenuItem(safe->freqId_, itemId)
+                        || midiMapping.applyValueMenuItem(safe->freqId_, itemId, values))
+                        return;
                     const auto midi = suite::eq::midiFromNoteItem(itemId, 1, minMidi, maxMidi);
                     if (!midi || safe->freqAttachment_ == nullptr) return;
                     const float hz = suite::eq::noteToHz(*midi);
