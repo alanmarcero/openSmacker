@@ -104,14 +104,19 @@ OpenSmackerEditor::OpenSmackerEditor(OpenSmackerProcessor& processorToEdit)
     suiteBar_.onCopyAToB = [this] { processor_.copyAbSlot(0, 1); syncSuiteButtons(); };
     suiteBar_.onCopyBToA = [this] { processor_.copyAbSlot(1, 0); syncSuiteButtons(); };
     suiteBar_.onPresets = [this] { openPresets(); };
+    suiteBar_.onLibrary = [this] { togglePatchLibrary(); };
+    suiteBar_.onSettings = [this] { toggleExtendedSettings(); };
+    suiteBar_.onPanic = [this] { processor_.triggerPanic(); };
     for (auto* child : std::initializer_list<juce::Component*>{
              &presetBox_, &prevPresetBtn_, &nextPresetBtn_, &auditionBtn_, &viewToggleBtn_,
-             &stagePanel_, &synthPanel_, &effectsPanel_, &performancePanel_ })
+             &stagePanel_, &synthPanel_, &effectsPanel_, &performancePanel_, &hoverInfoBar_ })
         content_.addAndMakeVisible(child);
-    addAndMakeVisible(suiteBar_);
+    hoverInfoBar_.setVisible(processor_.extendedSettings().hoverBarEnabled);
     addAndMakeVisible(content_);
+    addAndMakeVisible(suiteBar_);
     content_.setBounds(0, 0, suite::kDefaultEditorWidth, suite::kDefaultEditorHeight);
-    setWantsKeyboardFocus(true);
+    setWantsKeyboardFocus(processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+                          || processor_.extendedSettings().qwertyCaptureEnabled);
     shortcuts_ = std::make_unique<ShortcutKeys>(*this);
     addKeyListener(shortcuts_.get());
     setResizeLimits(suite::kMinEditorWidth, suite::kMinEditorHeight, suite::kMaxEditorWidth, suite::kMaxEditorHeight);
@@ -154,12 +159,201 @@ bool OpenSmackerEditor::handleShortcut(const juce::KeyPress& key) {
         syncSuiteButtons();
         return true;
     }
-    if (key == juce::KeyPress::escapeKey && presetBrowser_ != nullptr && presetBrowser_->isVisible()) {
-        presetBrowser_->setVisible(false);
-        suiteBar_.setPresetsOpen(false);
-        return true;
+    if (key == juce::KeyPress::escapeKey) {
+        bool closed = false;
+        if (presetBrowser_ != nullptr && presetBrowser_->isVisible()) {
+            presetBrowser_->setVisible(false);
+            suiteBar_.setPresetsOpen(false);
+            closed = true;
+        }
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+            patchBrowser_->setVisible(false);
+            suiteBar_.setLibraryOpen(false);
+            closed = true;
+        }
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+            settingsDialog_->setVisible(false);
+            suiteBar_.setSettingsOpen(false);
+            closed = true;
+        }
+        if (closed)
+            return true;
     }
     return false;
+}
+
+bool OpenSmackerEditor::isInterestedInFileDrag(const juce::StringArray& files) {
+    for (const auto& path : files) {
+        const auto ext = juce::File(path).getFileExtension().toLowerCase();
+        if (ext == ".xml" || ext == ".fxp" || ext == ".zip")
+            return true;
+    }
+    return false;
+}
+
+void OpenSmackerEditor::filesDropped(const juce::StringArray& files, int, int) {
+    for (const auto& path : files) {
+        if (processor_.importPatchFile(juce::File(path))) {
+            syncPresetBox();
+            syncSuiteButtons();
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        }
+    }
+}
+
+void OpenSmackerEditor::updateHoverInfo() {
+    if (!hoverInfoBar_.isVisible())
+        return;
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    if (under == nullptr || !isParentOf(under)) {
+        hoverInfoBar_.clearInfo();
+        return;
+    }
+    for (auto* c = under; c != nullptr && c != this; c = c->getParentComponent()) {
+        const auto id = c->getComponentID();
+        if (id.isNotEmpty()) {
+            if (auto* param = processor_.parameters.getParameter(id)) {
+                const float val = processor_.midiCc.valueFor(id);
+                const auto formatted = param->getText(param->convertTo0to1(val), 48);
+                const int cc = processor_.midiCc.assignment(id);
+                const bool locked = processor_.isParamLocked(id);
+                juce::String tip;
+                if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c))
+                    tip = tc->getTooltip();
+                hoverInfoBar_.setInfo(param->getName(64), formatted, cc, locked, false, tip);
+                return;
+            }
+        }
+        if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c); tc != nullptr && tc->getTooltip().isNotEmpty()) {
+            const auto title = c->getTitle().isNotEmpty() ? c->getTitle() : c->getName();
+            hoverInfoBar_.setInfo(title, {}, -1, false, false, tc->getTooltip());
+            return;
+        }
+    }
+    hoverInfoBar_.clearInfo();
+}
+
+void OpenSmackerEditor::togglePatchLibrary() {
+    if (presetBrowser_ != nullptr) {
+        presetBrowser_->setVisible(false);
+        suiteBar_.setPresetsOpen(false);
+    }
+    if (settingsDialog_ != nullptr) {
+        settingsDialog_->setVisible(false);
+        suiteBar_.setSettingsOpen(false);
+    }
+    if (patchBrowser_ == nullptr) {
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord& rec) {
+            processor_.loadPatchRecord(rec);
+            syncPresetBox();
+            syncSuiteButtons();
+        };
+        cb.onAutoAudition = [this] { processor_.triggerAudition(); };
+        cb.onSavePatch = [this](const juce::String& name, const juce::String& bankId) {
+            processor_.saveCurrentPatchToUserBank(name, bankId);
+            syncPresetBox();
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onSavePatchAs = cb.onSavePatch;
+        cb.onRevertPatch = [this] { processor_.revertToSavedPatch(); syncPresetBox(); syncSuiteButtons(); };
+        cb.onInitPatch = [this] { processor_.initPatch(); syncPresetBox(); syncSuiteButtons(); };
+        cb.onMutatePatch = [this](float amt) { processor_.mutateCurrentPatch(amt); syncPresetBox(); syncSuiteButtons(); };
+        cb.onCopyPatch = [this] { processor_.copyPatchToClipboard(); };
+        cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); syncPresetBox(); syncSuiteButtons(); };
+        cb.onImportFiles = [this] {
+            fileChooser_ = std::make_unique<juce::FileChooser>("Import openSmacker Presets / Pack", juce::File(), "*.xml;*.fxp;*.zip");
+            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::canSelectMultipleItems,
+                [this](const juce::FileChooser& fc) {
+                    for (const auto& f : fc.getResults())
+                        processor_.importPatchFile(f);
+                    syncPresetBox();
+                    if (patchBrowser_ != nullptr)
+                        patchBrowser_->reload();
+                });
+        };
+        cb.onExportZip = [this] {
+            fileChooser_ = std::make_unique<juce::FileChooser>("Export openSmacker Patch Pack (.zip)", juce::File(), "*.zip");
+            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser& fc) {
+                    const auto dest = fc.getResult();
+                    if (dest != juce::File())
+                        processor_.exportPatchPackZip(dest);
+                });
+        };
+        cb.onCreateUserBank = [this](const juce::String& n) {
+            processor_.createUserPatchBank(n);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) {
+            processor_.renameUserPatchBank(id, n);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onDuplicateUserBank = [this](const juce::String& id) {
+            processor_.duplicateUserPatchBank(id);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onDeleteUserBank = [this](const juce::String& id) {
+            processor_.deleteUserPatchBank(id);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onClose = [this] { suiteBar_.setLibraryOpen(false); layoutContent(); };
+        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
+        content_.addChildComponent(*patchBrowser_);
+    }
+    const bool show = !patchBrowser_->isVisible();
+    if (show) {
+        processor_.rebuildPatchManagerBanks();
+        patchBrowser_->reload();
+    }
+    patchBrowser_->setVisible(show);
+    suiteBar_.setLibraryOpen(show);
+    if (show)
+        patchBrowser_->toFront(true);
+    layoutContent();
+}
+
+void OpenSmackerEditor::toggleExtendedSettings() {
+    if (presetBrowser_ != nullptr) {
+        presetBrowser_->setVisible(false);
+        suiteBar_.setPresetsOpen(false);
+    }
+    if (patchBrowser_ != nullptr) {
+        patchBrowser_->setVisible(false);
+        suiteBar_.setLibraryOpen(false);
+    }
+    if (settingsDialog_ == nullptr) {
+        suite::HardwareRomInfo hw;
+        hw.isHardwareEmulator = false;
+        suite::ExtendedSettingsDialog::Callbacks cb;
+        cb.onSettingsChanged = [this](const suite::ExtendedSettings& s) {
+            processor_.applyExtendedSettings(s);
+            setWantsKeyboardFocus(processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+                                  || s.qwertyCaptureEnabled);
+            hoverInfoBar_.setVisible(s.hoverBarEnabled);
+            layoutContent();
+        };
+        cb.onSaveCcProfile = [this](const juce::File& f) { processor_.midiCc.saveProfile(f); };
+        cb.onLoadCcProfile = [this](const juce::File& f) { processor_.midiCc.loadProfile(f); };
+        cb.onSaveDefaults = [this] { processor_.extendedSettings().saveDefaults("openSmacker"); };
+        cb.onClose = [this] { suiteBar_.setSettingsOpen(false); layoutContent(); };
+        settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
+            processor_.extendedSettings(), &processor_.midiCc, &processor_.mtsClient(), hw, std::move(cb), "openSmacker");
+        content_.addChildComponent(*settingsDialog_);
+    }
+    const bool show = !settingsDialog_->isVisible();
+    settingsDialog_->setVisible(show);
+    suiteBar_.setSettingsOpen(show);
+    if (show)
+        settingsDialog_->toFront(true);
+    layoutContent();
 }
 
 void OpenSmackerEditor::chooseProgram(int program) {
@@ -169,6 +363,14 @@ void OpenSmackerEditor::chooseProgram(int program) {
 }
 
 void OpenSmackerEditor::openPresets() {
+    if (patchBrowser_ != nullptr) {
+        patchBrowser_->setVisible(false);
+        suiteBar_.setLibraryOpen(false);
+    }
+    if (settingsDialog_ != nullptr) {
+        settingsDialog_->setVisible(false);
+        suiteBar_.setSettingsOpen(false);
+    }
     if (presetBrowser_ != nullptr && presetBrowser_->isVisible()) {
         presetBrowser_->setVisible(false);
         suiteBar_.setPresetsOpen(false);
@@ -245,6 +447,8 @@ void OpenSmackerEditor::syncSuiteButtons() {
 }
 
 void OpenSmackerEditor::timerCallback() {
+    processor_.servicePendingMidiProgram();
+    updateHoverInfo();
     if (!artBounds_.isEmpty())
         content_.repaint(artBounds_);
     syncPresetBox();
@@ -343,11 +547,23 @@ void OpenSmackerEditor::layoutContent() {
     synthPanel_.setBounds(area);
     effectsPanel_.setBounds(area);
     performancePanel_.setBounds(area);
+    hoverInfoBar_.setBounds(content_.getLocalBounds()
+                                .withTrimmedLeft(railWidth + 14)
+                                .withTrimmedRight(14)
+                                .removeFromBottom(14));
     if (presetBrowser_ != nullptr && presetBrowser_->isVisible()) {
         auto browser = content_.getLocalBounds().withTrimmedTop(headerHeight).withTrimmedLeft(railWidth).reduced(14);
         browser = browser.removeFromRight(std::min(420, browser.getWidth() - 24));
         browser.setHeight(std::min(460, browser.getHeight()));
         presetBrowser_->setBounds(browser);
         presetBrowser_->toFront(false);
+    }
+    if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+        patchBrowser_->setBounds(content_.getLocalBounds().withTrimmedTop(headerHeight).reduced(16));
+        patchBrowser_->toFront(false);
+    }
+    if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+        settingsDialog_->setBounds(content_.getLocalBounds().withTrimmedTop(headerHeight).reduced(24));
+        settingsDialog_->toFront(false);
     }
 }

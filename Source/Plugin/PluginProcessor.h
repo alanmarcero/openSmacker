@@ -1,7 +1,11 @@
 #pragma once
 
+#include "../suite/ExtendedSettings.h"
 #include "../suite/LastSessionState.h"
+#include "../suite/LockFreeQueue.h"
 #include "../suite/MidiCcMapping.h"
+#include "../suite/PatchBankManager.h"
+#include "../suite/StandaloneAudioBridge.h"
 
 #include "SmackEngine.h"
 #include "Presets.h"
@@ -89,6 +93,27 @@ public:
     [[nodiscard]] std::vector<uint8_t> exportHitWav() const;
     [[nodiscard]] juce::File createHitWavFile() const;
 
+    void triggerPanic() noexcept;
+    void servicePendingMidiProgram();
+    [[nodiscard]] const suite::ExtendedSettings& extendedSettings() const noexcept { return extSettings_; }
+    void applyExtendedSettings(const suite::ExtendedSettings& next);
+    [[nodiscard]] suite::MtsEspClient& mtsClient() noexcept { return mtsEsp_; }
+    [[nodiscard]] suite::PatchBankManager& patchManager() noexcept { return patchManager_; }
+    void rebuildPatchManagerBanks();
+    bool loadPatchRecord(const suite::PatchRecord& rec);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId);
+    void revertToSavedPatch();
+    void initPatch();
+    void mutateCurrentPatch(float amount);
+    void copyPatchToClipboard();
+    bool pastePatchFromClipboard();
+    bool importPatchFile(const juce::File& file);
+    bool exportPatchPackZip(const juce::File& destZip);
+    bool createUserPatchBank(const juce::String& name);
+    bool renameUserPatchBank(const juce::String& bankId, const juce::String& newName);
+    bool duplicateUserPatchBank(const juce::String& bankId);
+    bool deleteUserPatchBank(const juce::String& bankId);
+
     juce::AudioProcessorValueTreeState parameters;
     MidiCcMapping midiCc{parameters};
 
@@ -136,5 +161,17 @@ private:
     std::vector<opensmacker::core::MidiNoteOff> midiNoteOffs_;
     std::vector<opensmacker::core::MidiCcEvent> midiCcEvents_;
     std::vector<opensmacker::core::MidiPressureEvent> midiPressureEvents_;
+    suite::ExtendedSettings extSettings_;
+    mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
+    suite::MtsEspClient mtsEsp_;
+    suite::PatchBankManager patchManager_{ "openSmacker" };
+    juce::File userBanksRoot_;
+    juce::ValueTree lastLoadedState_;
+    juce::ValueTree clipboardState_;
+    std::atomic<bool> panicPending_{ false };
+    std::atomic<int> pendingMidiProgram_{ -1 };
+    float pitchBendNorm_ = 0.0f;
+    int bankMsb_ = 0;
+    int bankLsb_ = 0;
     suite::LastSessionState lastSession_{ *this, "openSmacker" };
 };

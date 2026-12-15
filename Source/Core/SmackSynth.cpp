@@ -605,7 +605,7 @@ StereoFrame SmackSynth::processSample(const SmackSynthSettings& settings) noexce
     const float bodyTau = std::clamp(pitchDecaySec * 1.15f, 0.005f, 0.140f);
     const auto evalPitchSemitones = [&](float ageSec) {
         const float pitchFall = 0.58f * std::exp(-ageSec / snapTau) + 0.42f * std::exp(-ageSec / bodyTau);
-        return std::clamp(static_cast<float>(semitoneOffset_) + settings.tonePitchEnv * pitchFall, -48.0f, 48.0f);
+        return std::clamp(static_cast<float>(semitoneOffset_) + settings.pitchBendSemitones + settings.tonePitchEnv * pitchFall, -48.0f, 48.0f);
     };
 
     const float mainTime = static_cast<float>(std::max(0, mainAge)) * dt;

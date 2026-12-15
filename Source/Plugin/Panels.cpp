@@ -29,6 +29,12 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& tar
     processor.midiCc.addValueMenuItems(valueMenu, paramId, valueItems);
     menu.addSubMenu("Value", valueMenu);
 
+    menu.addSeparator();
+    menu.addItem(2, "Reset to Default");
+    menu.addItem(3, "Enter Value...");
+    menu.addItem(4, "Copy Value");
+    menu.addItem(5, "Paste Value");
+
     juce::Component::SafePointer<juce::Component> safeTarget(&target);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
                        [safeTarget, &processor, paramId, locked, values = std::move(valueItems)](int result) {
@@ -39,6 +45,14 @@ void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& tar
                                return;
                            if (result == 1)
                                processor.setParamLocked(paramId, !locked);
+                           else if (result == 2)
+                               processor.midiCc.resetParamToDefault(paramId);
+                           else if (result == 3)
+                               processor.midiCc.promptDirectValueEntry(paramId, *safeTarget);
+                           else if (result == 4)
+                               processor.midiCc.copyParamValue(paramId);
+                           else if (result == 5)
+                               processor.midiCc.pasteParamValue(paramId);
                        });
 }
 

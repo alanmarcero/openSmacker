@@ -14,6 +14,7 @@ option(OS_BUILD_PLUGIN "Build the plugin" ON)
 option(OS_BUILD_TESTS "Build the unit tests" ON)
 
 include(FetchContent)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
 
 add_library(opensmacker_core STATIC
     Source/Core/SmackSynth.cpp
@@ -85,6 +86,11 @@ if(OS_BUILD_PLUGIN)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
+
+    openam_configure_audio_drivers(OpenSmacker)
+    openam_attach_low_latency_standalone(OpenSmacker "${CMAKE_CURRENT_SOURCE_DIR}/Source/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenSmacker "com.alanmarcero.opensmacker" "instrument" "drum" "synthesizer")
+    openam_sign_macos_bundles(OpenSmacker)
 endif()
 
 if(OS_BUILD_TESTS)

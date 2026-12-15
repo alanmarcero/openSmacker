@@ -152,6 +152,9 @@ public:
 
     void prepare(double sampleRate);
     void reset() noexcept;
+    void panic() noexcept;
+    void allNotesOff(const EngineSettings& settings) noexcept;
+    void setSustain(bool down, const EngineSettings& settings) noexcept;
 
     void process(
         const EngineSettings& settings,
@@ -268,6 +271,10 @@ private:
     float activePressure_ = 0.0f;
     int activeNote_ = -1;
     int activeChannel_ = 1;
+    bool sustainDown_ = false;
+    bool sustainPendingNoteOff_ = false;
+    int sustainPendingNote_ = -1;
+    int sustainPendingChannel_ = 1;
     VoiceMode activeVoiceMode_ = VoiceMode::DanceSnare;
     int64_t lastRollStep_ = 0;
     bool hasRollStep_ = false;

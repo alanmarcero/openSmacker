@@ -41,6 +41,7 @@ jobs:
         run: |
           codesign --force --deep --sign - "$ARTEFACTS/VST3/openSmacker.vst3"
           codesign --force --deep --sign - "$ARTEFACTS/AU/openSmacker.component"
+          if [ -d "$ARTEFACTS/CLAP/openSmacker.clap" ]; then codesign --force --deep --sign - "$ARTEFACTS/CLAP/openSmacker.clap"; fi
           codesign --force --deep --sign - "$ARTEFACTS/Standalone/openSmacker.app"
 
       - name: Validate with pluginval
@@ -55,6 +56,7 @@ jobs:
           mkdir -p dist
           ditto "$ARTEFACTS/VST3/openSmacker.vst3" "dist/openSmacker.vst3"
           ditto "$ARTEFACTS/AU/openSmacker.component" "dist/openSmacker.component"
+          if [ -d "$ARTEFACTS/CLAP/openSmacker.clap" ]; then ditto "$ARTEFACTS/CLAP/openSmacker.clap" "dist/openSmacker.clap"; fi
           ditto "$ARTEFACTS/LV2/openSmacker.lv2" "dist/openSmacker.lv2"
           ditto "$ARTEFACTS/Standalone/openSmacker.app" "dist/openSmacker.app"
           python3 scripts/package_notices.py dist
@@ -102,6 +104,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item -Recurse "$env:ARTEFACTS/VST3/openSmacker.vst3" dist/
+          if (Test-Path "$env:ARTEFACTS/CLAP/openSmacker.clap") { Copy-Item -Recurse "$env:ARTEFACTS/CLAP/openSmacker.clap" dist/ }
           Copy-Item -Recurse "$env:ARTEFACTS/LV2/openSmacker.lv2" dist/
           Copy-Item "$env:ARTEFACTS/Standalone/openSmacker.exe" dist/
           python scripts/package_notices.py dist
@@ -151,6 +154,7 @@ jobs:
         run: |
           mkdir -p dist
           cp -r "$ARTEFACTS/VST3/openSmacker.vst3" "$ARTEFACTS/LV2/openSmacker.lv2" dist/
+          if [ -e "$ARTEFACTS/CLAP/openSmacker.clap" ]; then cp -r "$ARTEFACTS/CLAP/openSmacker.clap" dist/; fi
           cp "$ARTEFACTS/Standalone/openSmacker" dist/
           python3 scripts/package_notices.py dist
           (cd dist && zip -qr ../openSmacker-Linux.zip .)

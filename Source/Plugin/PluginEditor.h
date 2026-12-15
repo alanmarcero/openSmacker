@@ -5,15 +5,21 @@
 #include "PluginProcessor.h"
 #include "PresetBrowser.h"
 #include "SuiteBar.h"
+#include "../suite/ExtendedSettingsDialog.h"
+#include "../suite/PatchBrowserComponent.h"
+#include "../suite/SuiteToolbar.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
-class OpenSmackerEditor : public juce::AudioProcessorEditor, private juce::Timer {
+class OpenSmackerEditor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget,
+                          private juce::Timer {
 public:
     explicit OpenSmackerEditor(OpenSmackerProcessor& processorToEdit);
     ~OpenSmackerEditor() override;
     void paint(juce::Graphics& g) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
     void setAdvancedView(bool advanced);
     void setPage(int page);
     [[nodiscard]] juce::Rectangle<int> drumheadBounds() const noexcept { return artBounds_; }
@@ -37,6 +43,9 @@ private:
     void syncSuiteButtons();
     void chooseProgram(int program);
     void openPresets();
+    void togglePatchLibrary();
+    void toggleExtendedSettings();
+    void updateHoverInfo();
 
     OpenSmackerProcessor& processor_;
     opensmacker::ui::EdmLookAndFeel lookAndFeel_;
@@ -47,7 +56,11 @@ private:
     juce::TextButton prevPresetBtn_{ "<" }, nextPresetBtn_{ ">" };
     juce::TextButton auditionBtn_{ "Audition hit" }, viewToggleBtn_{ "Advanced controls" };
     suite::SuiteBar suiteBar_;
+    suite::HoverInfoBar hoverInfoBar_;
     std::unique_ptr<suite::PresetBrowser> presetBrowser_;
+    std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
+    std::unique_ptr<suite::ExtendedSettingsDialog> settingsDialog_;
+    std::unique_ptr<juce::FileChooser> fileChooser_;
     int currentPage_ = 0;
     juce::Rectangle<int> artBounds_;
     juce::Rectangle<int> versionBounds_;

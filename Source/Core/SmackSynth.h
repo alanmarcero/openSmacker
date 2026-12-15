@@ -47,6 +47,7 @@ struct SmackSynthSettings {
     int note = 9;              // A. The plugin keeps this fixed; key tracking moves the played note.
     int octave = 4;            // A4, the same root the other drum synths track from.
     float fineCents = 0.0f;
+    float pitchBendSemitones = 0.0f;
 
     int preStrikeCount = 1;
     float preStrikeSpreadMs = 11.0f;
