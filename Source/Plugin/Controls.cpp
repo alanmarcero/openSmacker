@@ -95,6 +95,7 @@ void Knob::mouseDown(const juce::MouseEvent& event) {
 
 void Knob::bind(Apvts& state, const juce::String& parameterId) {
     attachment_ = std::make_unique<Apvts::SliderAttachment>(state, parameterId, slider_);
+    slider_.setComponentID(parameterId);
     slider_.setName(title_.getText());
     slider_.setTitle(state.getParameter(parameterId)->getName(64));
 }
@@ -155,6 +156,7 @@ void Choice::bind(Apvts& state, const juce::String& parameterId) {
     } else if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) {
         box_.addItemList({ parameter->getText(0.0f, 0), parameter->getText(1.0f, 0) }, 1);
     }
+    box_.setComponentID(parameterId);
     box_.setName(title_.getText());
     box_.setTitle(parameter->getName(64));
     attachment_ = std::make_unique<Apvts::ComboBoxAttachment>(state, parameterId, box_);
@@ -169,6 +171,7 @@ void Choice::resized() {
 
 Toggle::Toggle(Apvts& state, const juce::String& parameterId, const juce::String& text, juce::Colour accent)
     : attachment_(state, parameterId, button_) {
+    button_.setComponentID(parameterId);
     button_.setButtonText(text);
     button_.setTitle(state.getParameter(parameterId)->getName(64));
     button_.setClickingTogglesState(true);

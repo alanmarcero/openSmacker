@@ -16,7 +16,18 @@ OpenSmackerProcessor::OpenSmackerProcessor()
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param))
             paramLocks_.emplace(ranged->getParameterID().toStdString(), false);
     }
+    (void)suite::StandaloneAudioBridge::instance();
+    userBanksRoot_ = presetStore().presetsDirectory().getSiblingFile("UserBanks");
+    midiCc.setLockCallbacks(
+        [this](const juce::String& id) { return isParamLocked(id); },
+        [this](const juce::String& id, bool locked) { setParamLocked(id, locked); });
+    if (wrapperType != wrapperType_Undefined) {
+        extSettings_.loadDefaults("openSmacker");
+        patchManager_.loadDatabase();
+    }
+    rtSettings_.publish(extSettings_.rt);
     setCurrentProgram(0);
+    rebuildPatchManagerBanks();
     ab_.arm(copySoundState(true));
     undo_ = std::make_unique<suite::ParameterUndo>(
         *this,
@@ -34,11 +45,319 @@ OpenSmackerProcessor::~OpenSmackerProcessor() {
 }
 
 void OpenSmackerProcessor::timerCallback() {
+    servicePendingMidiProgram();
     const auto preset = midiCc.overrideFor(opensmacker::params::kPreset);
     const int index = preset ? static_cast<int>(*preset) : -1;
     if (index >= 0 && index != lastMidiPreset_ && index != getCurrentProgram())
         setCurrentProgram(index);
     lastMidiPreset_ = index;
+}
+
+void OpenSmackerProcessor::triggerPanic() noexcept {
+    panicPending_.store(true, std::memory_order_release);
+}
+
+void OpenSmackerProcessor::servicePendingMidiProgram() {
+    const int prog = pendingMidiProgram_.exchange(-1, std::memory_order_acq_rel);
+    if (prog >= 0 && prog < getNumPrograms())
+        setCurrentProgram(prog);
+}
+
+void OpenSmackerProcessor::applyExtendedSettings(const suite::ExtendedSettings& next) {
+    extSettings_ = next;
+    rtSettings_.publish(extSettings_.rt);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenSmackerProcessor::rebuildPatchManagerBanks() {
+    std::vector<suite::BankRecord> banks;
+    suite::BankRecord factory;
+    factory.id = "factory";
+    factory.name = "Factory";
+    factory.kind = suite::BankKind::Factory;
+    factory.readOnly = true;
+    factory.originalIndex = 0;
+    const auto& presets = opensmacker::presets::factoryPresets();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+        suite::PatchRecord rec;
+        rec.uri = "factory::" + juce::String(i);
+        rec.bankId = factory.id;
+        rec.bankIndex = 0;
+        rec.slotIndex = i;
+        const juce::String fullName(presets[static_cast<size_t>(i)].name);
+        rec.name = fullName;
+        rec.nativeCategory = fullName.upToFirstOccurrenceOf(" / ", false, false);
+        rec.stdCategory = "Percussion/Drum";
+        rec.readOnly = true;
+        rec.contentHash = suite::fnv1a64(fullName.toRawUTF8(), static_cast<size_t>(fullName.getNumBytesAsUTF8()));
+        factory.patches.push_back(std::move(rec));
+    }
+    banks.push_back(std::move(factory));
+
+    auto scanUserBank = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
+        suite::BankRecord bank;
+        bank.id = bankId;
+        bank.name = bankName;
+        bank.kind = suite::BankKind::User;
+        bank.readOnly = false;
+        bank.originalIndex = idx;
+        bank.folderPath = folder;
+        if (folder.isDirectory()) {
+            auto files = folder.findChildFiles(juce::File::findFiles, false, "*.xml;*.fxp");
+            files.sort();
+            int slot = 0;
+            for (const auto& f : files) {
+                suite::PatchRecord rec;
+                rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
+                rec.bankId = bankId;
+                rec.bankIndex = idx;
+                rec.slotIndex = slot++;
+                rec.name = f.getFileNameWithoutExtension();
+                rec.nativeCategory = bankName;
+                rec.stdCategory = "Percussion/Drum";
+                rec.readOnly = false;
+                rec.sourceFile = f;
+                juce::MemoryBlock bytes;
+                if (f.loadFileAsData(bytes) && bytes.getSize() > 0)
+                    rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
+                bank.patches.push_back(std::move(rec));
+            }
+        }
+        banks.push_back(std::move(bank));
+    };
+
+    scanUserBank("user_default", "User Presets", presetStore().presetsDirectory(), 1);
+    if (userBanksRoot_.isDirectory()) {
+        int idx = 2;
+        for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false))
+            scanUserBank("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
+    }
+    patchManager_.setBanks(std::move(banks));
+}
+
+bool OpenSmackerProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (rec.bankId == "factory") {
+        if (rec.slotIndex < 0 || rec.slotIndex >= getNumPrograms())
+            return false;
+        setCurrentProgram(rec.slotIndex);
+        lastLoadedState_ = copySoundState(false);
+        patchManager_.recordRecent(rec.uri);
+        return true;
+    }
+    if (rec.bankId == "user_default" && loadUserPreset(rec.name)) {
+        lastLoadedState_ = copySoundState(false);
+        patchManager_.recordRecent(rec.uri);
+        return true;
+    }
+    if (!rec.sourceFile.existsAsFile())
+        return false;
+    const bool ok = importPatchFile(rec.sourceFile);
+    if (ok)
+        patchManager_.recordRecent(rec.uri);
+    return ok;
+}
+
+bool OpenSmackerProcessor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId) {
+    const auto clean = suite::PresetStore::cleanName(name);
+    if (clean.isEmpty())
+        return false;
+    if (bankId.isEmpty() || bankId == "user_default") {
+        const bool ok = saveUserPreset(clean);
+        if (ok) {
+            lastLoadedState_ = copySoundState(false);
+            rebuildPatchManagerBanks();
+        }
+        return ok;
+    }
+    juce::File folder = presetStore().presetsDirectory();
+    for (const auto& b : patchManager_.banks()) {
+        if (!b.readOnly && b.id == bankId && b.folderPath != juce::File()) {
+            folder = b.folderPath;
+            break;
+        }
+    }
+    if (!folder.createDirectory())
+        return false;
+    auto xml = copySoundState(true).createXml();
+    if (xml == nullptr || !xml->writeTo(folder.getChildFile(clean + ".xml")))
+        return false;
+    parameters.state.setProperty("presetName", clean, nullptr);
+    presetEdited_.store(false);
+    lastLoadedState_ = copySoundState(false);
+    rebuildPatchManagerBanks();
+    return true;
+}
+
+void OpenSmackerProcessor::revertToSavedPatch() {
+    if (lastLoadedState_.isValid()) {
+        applySoundState(lastLoadedState_, false);
+        presetEdited_.store(false);
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+        return;
+    }
+    setCurrentProgram(currentProgram_.load());
+}
+
+void OpenSmackerProcessor::initPatch() {
+    setCurrentProgram(0);
+    lastLoadedState_ = copySoundState(false);
+}
+
+void OpenSmackerProcessor::mutateCurrentPatch(float amount) {
+    suite::PatchBankManager::mutateApvtsParameters(
+        parameters,
+        amount,
+        [this](const juce::String& id) { return isParamLocked(id); },
+        [](const juce::String& id) {
+            return id == opensmacker::params::kOutputGain
+                || id == opensmacker::params::kLimiterEnabled
+                || id == opensmacker::params::kLimiterCeiling
+                || id == opensmacker::params::kPreset
+                || id == opensmacker::params::kLockIn;
+        },
+        static_cast<uint32_t>(juce::Time::getHighResolutionTicks()));
+    presetEdited_.store(true);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenSmackerProcessor::copyPatchToClipboard() {
+    clipboardState_ = copySoundState(false);
+}
+
+bool OpenSmackerProcessor::pastePatchFromClipboard() {
+    if (!clipboardState_.isValid())
+        return false;
+    if (auto xml = clipboardState_.createXml())
+        return loadUserPresetXml(presetName().isNotEmpty() ? presetName() : "Pasted Patch", xml->toString());
+    return false;
+}
+
+bool OpenSmackerProcessor::importPatchFile(const juce::File& file) {
+    if (!file.existsAsFile())
+        return false;
+    const auto ext = file.getFileExtension().toLowerCase();
+    if (ext == ".zip") {
+        const auto dest = userBanksRoot_.getChildFile(file.getFileNameWithoutExtension());
+        std::vector<juce::File> extracted;
+        if (!suite::PatchBankManager::extractZipToFolder(file, dest, extracted))
+            return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    if (ext == ".fxp") {
+        juce::MemoryBlock chunk;
+        juce::String patchName;
+        if (!suite::PatchBankManager::readFxpChunk(file, patchName, chunk))
+            return false;
+        std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(chunk.getData(), static_cast<int>(chunk.getSize())));
+        if (xml == nullptr)
+            xml = juce::XmlDocument::parse(chunk.toString());
+        if (xml == nullptr)
+            return false;
+        const bool ok = loadUserPresetXml(patchName.isNotEmpty() ? patchName : file.getFileNameWithoutExtension(),
+                                          xml->toString());
+        if (ok)
+            lastLoadedState_ = copySoundState(false);
+        return ok;
+    }
+    auto xml = juce::XmlDocument::parse(file);
+    if (xml == nullptr) {
+        juce::MemoryBlock bytes;
+        if (file.loadFileAsData(bytes) && bytes.getSize() > 0)
+            xml = getXmlFromBinary(bytes.getData(), static_cast<int>(bytes.getSize()));
+    }
+    if (xml == nullptr)
+        return false;
+    const bool ok = loadUserPresetXml(file.getFileNameWithoutExtension(), xml->toString());
+    if (ok)
+        lastLoadedState_ = copySoundState(false);
+    return ok;
+}
+
+bool OpenSmackerProcessor::exportPatchPackZip(const juce::File& destZip) {
+    std::vector<juce::File> files;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.readOnly)
+            continue;
+        for (const auto& p : b.patches)
+            if (p.sourceFile.existsAsFile())
+                files.push_back(p.sourceFile);
+    }
+    if (patchManager_.databaseFile().existsAsFile())
+        files.push_back(patchManager_.databaseFile());
+    if (files.empty()) {
+        const auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("openSmacker-export-" + juce::String(juce::Time::currentTimeMillis()) + ".fxp");
+        juce::MemoryBlock bin;
+        if (auto xml = copySoundState(false).createXml())
+            copyXmlToBinary(*xml, bin);
+        suite::PatchBankManager::writeFxpChunk(tmp, 0x4F736D6Bu /* Osmk */, presetName(), bin);
+        files.push_back(tmp);
+        const bool ok = suite::PatchBankManager::exportFilesToZip(destZip, files);
+        tmp.deleteFile();
+        return ok;
+    }
+    return suite::PatchBankManager::exportFilesToZip(destZip, files);
+}
+
+bool OpenSmackerProcessor::createUserPatchBank(const juce::String& name) {
+    const auto clean = suite::PresetStore::cleanName(name);
+    if (clean.isEmpty() || !userBanksRoot_.createDirectory())
+        return false;
+    if (!userBanksRoot_.getChildFile(clean).createDirectory())
+        return false;
+    rebuildPatchManagerBanks();
+    return true;
+}
+
+bool OpenSmackerProcessor::renameUserPatchBank(const juce::String& bankId, const juce::String& newName) {
+    const auto clean = suite::PresetStore::cleanName(newName);
+    if (clean.isEmpty() || bankId == "factory" || bankId == "user_default")
+        return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory())
+            continue;
+        const auto target = b.folderPath.getSiblingFile(clean);
+        if (target.exists() || !b.folderPath.moveFileTo(target))
+            return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    return false;
+}
+
+bool OpenSmackerProcessor::duplicateUserPatchBank(const juce::String& bankId) {
+    if (bankId == "factory")
+        return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || !b.folderPath.isDirectory())
+            continue;
+        if (!userBanksRoot_.createDirectory())
+            return false;
+        const auto target = userBanksRoot_.getNonexistentChildFile(b.name + " Copy", "");
+        if (!b.folderPath.copyDirectoryTo(target))
+            return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    return false;
+}
+
+bool OpenSmackerProcessor::deleteUserPatchBank(const juce::String& bankId) {
+    if (bankId == "factory" || bankId == "user_default")
+        return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory())
+            continue;
+        if (!b.folderPath.deleteRecursively())
+            return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    return false;
 }
 
 void OpenSmackerProcessor::parameterValueChanged(int, float) {
@@ -144,6 +463,13 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     auto wireOutput = getBusBuffer(buffer, false, 2);
     auto transientOutput = getBusBuffer(buffer, false, 3);
 
+    const auto rt = rtSettings_.read();
+    if (panicPending_.exchange(false, std::memory_order_acq_rel)) {
+        engine_.panic();
+        midiCc.clearPerformance();
+        pitchBendNorm_ = 0.0f;
+    }
+
     const double beatsPerSample = std::clamp(std::isfinite(transport.bpm) ? transport.bpm : 138.0, 20.0, 400.0) / (60.0 * sampleRate_);
     auto nextMidi = midi.cbegin();
     bool audition = auditionPending_.exchange(false);
@@ -166,49 +492,111 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             if (meta.numBytes > 3) continue;
             const int offset = std::max(0, meta.samplePosition - start);
             const auto msg = meta.getMessage();
+            const bool channelMatches = rt.midiChannelFilter == 0 || msg.getChannel() == rt.midiChannelFilter;
+            if (msg.isController()) {
+                const int ccNum = msg.getControllerNumber();
+                const int ccVal = msg.getControllerValue();
+                if (ccNum == 120 || ccNum == 123) {
+                    append(midiCcEvents_, {
+                        .sampleOffset = offset,
+                        .controller = ccNum,
+                        .value = ccVal,
+                        .channel = msg.getChannel()
+                    });
+                    continue;
+                }
+                if (!channelMatches)
+                    continue;
+                if (ccNum < 120 && midiCc.isLearning())
+                    midiCc.applyCc(ccNum, ccVal);
+                if (ccNum == 121) {
+                    midiCc.clearPerformance();
+                    pitchBendNorm_ = 0.0f;
+                    append(midiCcEvents_, {
+                        .sampleOffset = offset,
+                        .controller = ccNum,
+                        .value = ccVal,
+                        .channel = msg.getChannel()
+                    });
+                    continue;
+                }
+                if ((ccNum == 0 || ccNum == 32) && !midiCc.hasMapping(ccNum)) {
+                    if (ccNum == 0) bankMsb_ = ccVal;
+                    else bankLsb_ = ccVal;
+                }
+                if (ccNum == 64 && !midiCc.hasMapping(64)) {
+                    append(midiCcEvents_, {
+                        .sampleOffset = offset,
+                        .controller = 64,
+                        .value = rt.sustainInverted ? (127 - ccVal) : ccVal,
+                        .channel = msg.getChannel()
+                    });
+                    continue;
+                }
+                append(midiCcEvents_, {
+                    .sampleOffset = offset,
+                    .controller = ccNum,
+                    .value = ccVal,
+                    .channel = msg.getChannel()
+                });
+                // Hosts send CC 120 and up on stop, so Learn skips them.
+                if (ccNum < 120) {
+                    displayLastController.store(ccNum);
+                    displayControllerCount.fetch_add(1);
+                }
+                continue;
+            }
+            if (!channelMatches)
+                continue;
             if (msg.isNoteOn()) {
-                const float vel = msg.getFloatVelocity();
-                displayLastNoteOn.store(msg.getNoteNumber());
+                const float vel = suite::shapeCurve01(msg.getFloatVelocity(), rt.velocityCurve);
+                const int noteNum = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
+                                                          static_cast<suite::ScaleLockType>(rt.scaleLockType));
+                displayLastNoteOn.store(noteNum);
                 displayNoteOnCount.fetch_add(1);
                 append(midiTriggers_, {
                     .sampleOffset = offset,
-                    .noteNumber = msg.getNoteNumber(),
+                    .noteNumber = noteNum,
                     .velocity = vel,
                     .audition = false,
                     .channel = msg.getChannel()
                 });
             } else if (msg.isNoteOff()) {
+                const int noteNum = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
+                                                          static_cast<suite::ScaleLockType>(rt.scaleLockType));
                 append(midiNoteOffs_, {
                     .sampleOffset = offset,
-                    .noteNumber = msg.getNoteNumber(),
+                    .noteNumber = noteNum,
                     .channel = msg.getChannel()
                 });
-            } else if (msg.isController()) {
-                append(midiCcEvents_, {
-                    .sampleOffset = offset,
-                    .controller = msg.getControllerNumber(),
-                    .value = msg.getControllerValue(),
-                    .channel = msg.getChannel()
-                });
-                // Hosts send CC 120 and up on stop, so Learn skips them.
-                if (msg.getControllerNumber() < 120) {
-                    displayLastController.store(msg.getControllerNumber());
-                    displayControllerCount.fetch_add(1);
+            } else if (msg.isPitchWheel()) {
+                pitchBendNorm_ = static_cast<float>(msg.getPitchWheelValue() - 8192) / 8192.0f;
+            } else if (msg.isProgramChange()) {
+                if (!rt.ignoreProgramChange) {
+                    const int target = msg.getProgramChangeNumber();
+                    if (target >= 0 && target < getNumPrograms()) {
+                        pendingMidiProgram_.store(target, std::memory_order_release);
+                        midiCc.clearPerformance();
+                    }
                 }
             } else if (msg.isChannelPressure()) {
+                const float shaped = suite::shapeCurve01(static_cast<float>(msg.getChannelPressureValue()) / 127.0f,
+                                                         rt.aftertouchCurve);
                 append(midiPressureEvents_, {
                     .sampleOffset = offset,
                     .channel = msg.getChannel(),
                     .noteNumber = -1,
-                    .value = msg.getChannelPressureValue(),
+                    .value = std::clamp(static_cast<int>(std::lround(shaped * 127.0f)), 0, 127),
                     .polyphonic = false
                 });
             } else if (msg.isAftertouch()) {
+                const float shaped = suite::shapeCurve01(static_cast<float>(msg.getAfterTouchValue()) / 127.0f,
+                                                         rt.aftertouchCurve);
                 append(midiPressureEvents_, {
                     .sampleOffset = offset,
                     .channel = msg.getChannel(),
                     .noteNumber = msg.getNoteNumber(),
-                    .value = msg.getAfterTouchValue(),
+                    .value = std::clamp(static_cast<int>(std::lround(shaped * 127.0f)), 0, 127),
                     .polyphonic = true
                 });
             }
@@ -239,11 +627,21 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             layerOutputs.transientRight = transientOutput.getWritePointer(1, start);
         }
         float* channelPointers[2] = { mainOutput.getWritePointer(0, start), mainOutput.getWritePointer(1, start) };
-        const auto settings = currentSettings(&midiCc);
+        auto settings = currentSettings(&midiCc);
+        const float pbRange = rt.pitchBendRangeOverride > 0 ? static_cast<float>(rt.pitchBendRangeOverride) : 2.0f;
+        settings.synth.pitchBendSemitones = pitchBendNorm_ * pbRange;
+        if (std::abs(rt.masterTuneA4Hz - 440.0) > 0.001 || std::abs(rt.masterTuneCents) > 0.001)
+            settings.synth.fineCents += static_cast<float>(1200.0 * std::log2(rt.masterTuneA4Hz / 440.0) + rt.masterTuneCents);
         engine_.process(settings, position, midiTriggers_, channelPointers, 2, length,
             midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
         blockPeak = std::max(blockPeak, engine_.currentPeak());
     });
+
+    auto& audioBridge = suite::StandaloneAudioBridge::instance();
+    audioBridge.mixMetronomeIfEnabled(mainOutput.getWritePointer(0), mainOutput.getWritePointer(1),
+                                      numSamples, sampleRate_);
+    const float* tapPtrs[2] = { mainOutput.getReadPointer(0), mainOutput.getReadPointer(1) };
+    audioBridge.tapAudioBlock(tapPtrs, 2, numSamples);
 
     const auto& hit = engine_.lastTrigger();
     displayLastNote.store(hit.audition ? kAuditionNote : hit.note, std::memory_order_relaxed);
@@ -354,6 +752,7 @@ void OpenSmackerProcessor::applySoundState(const juce::ValueTree& incoming, bool
         return;
     auto state = incoming.createCopy();
     state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
+    state.removeChild(state.getChildWithName("OpenAMExtendedSettings"), nullptr);
     const auto currentSchema = parameters.copyState();
     for (int i = 0; i < currentSchema.getNumChildren(); ++i) {
         const auto child = currentSchema.getChild(i);
@@ -424,6 +823,11 @@ void OpenSmackerProcessor::getStateInformation(juce::MemoryBlock& destData) {
     state.setProperty("editorWidth", editorWidth_.load(), nullptr);
     state.setProperty("editorHeight", editorHeight_.load(), nullptr);
     midiCc.writeState(state);
+    if (auto extXml = extSettings_.toXml()) {
+        if (auto prev = state.getChildWithName("OpenAMExtendedSettings"); prev.isValid())
+            state.removeChild(prev, nullptr);
+        state.appendChild(juce::ValueTree::fromXml(*extXml), nullptr);
+    }
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, destData);
 }
@@ -443,6 +847,14 @@ void OpenSmackerProcessor::setStateInformation(const void* data, int sizeInBytes
             editorHeight_.store(juce::jlimit(suite::kMinEditorHeight, suite::kMaxEditorHeight, int(state.getProperty("editorHeight"))));
         const bool hadAb = ab_.readProperties(state);
         midiCc.restoreState(state);
+        if (auto extTree = state.getChildWithName("OpenAMExtendedSettings"); extTree.isValid()) {
+            if (auto extXml = extTree.createXml()) {
+                suite::ExtendedSettings restored;
+                restored.fromXml(extXml.get());
+                extSettings_ = restored;
+                rtSettings_.publish(extSettings_.rt);
+            }
+        }
         applySoundState(state, true);
         if (!hadAb)
             ab_.arm(copySoundState(true));

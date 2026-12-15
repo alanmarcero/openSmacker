@@ -404,11 +404,66 @@ void SmackEngine::reset() noexcept {
     activePressure_ = 0.0f;
     activeNote_ = -1;
     activeChannel_ = 1;
+    sustainDown_ = false;
+    sustainPendingNoteOff_ = false;
+    sustainPendingNote_ = -1;
+    sustainPendingChannel_ = 1;
     activeVoiceMode_ = VoiceMode::DanceSnare;
     hasRollStep_ = false;
     lastReverseRenderSamples_ = 0;
     lastCallbackPreparationSamples_ = 0;
     maxCallbackPreparationSamples_ = 0;
+}
+
+void SmackEngine::panic() noexcept {
+    synth_.reset();
+    distL_.reset();
+    distR_.reset();
+    wireDistL_.reset();
+    wireDistR_.reset();
+    eq_.reset();
+    compressor_.reset();
+    limiter_.reset();
+    wavPlayPosition_ = -1.0;
+    reversePlayHead_ = -1;
+    isReversing_ = false;
+    sustainDown_ = false;
+    sustainPendingNoteOff_ = false;
+    sustainPendingNote_ = -1;
+    std::fill(echoBufferL_.begin(), echoBufferL_.end(), 0.0f);
+    std::fill(echoBufferR_.begin(), echoBufferR_.end(), 0.0f);
+    echoWriteIndex_ = 0;
+    currentPeak_ = 0.0f;
+    currentSmackProgress_ = 1.0f;
+}
+
+void SmackEngine::allNotesOff(const EngineSettings& settings) noexcept {
+    sustainDown_ = false;
+    sustainPendingNoteOff_ = false;
+    sustainPendingNote_ = -1;
+    if (settings.synth.fullAdsrEnabled && activeNote_ >= 0) {
+        auto activeSettings = settings.synth;
+        activeSettings.aftertouchValue = activePressure_;
+        synth_.noteOff(activeNote_, activeChannel_, activeSettings);
+        return;
+    }
+    synth_.reset();
+    wavPlayPosition_ = -1.0;
+    reversePlayHead_ = -1;
+    isReversing_ = false;
+}
+
+void SmackEngine::setSustain(bool down, const EngineSettings& settings) noexcept {
+    if (down == sustainDown_)
+        return;
+    sustainDown_ = down;
+    if (!down && sustainPendingNoteOff_) {
+        sustainPendingNoteOff_ = false;
+        auto activeSettings = settings.synth;
+        activeSettings.aftertouchValue = activePressure_;
+        synth_.noteOff(sustainPendingNote_, sustainPendingChannel_, activeSettings);
+        sustainPendingNote_ = -1;
+    }
 }
 
 void SmackEngine::lockCurrentSmack(const EngineSettings& settings) {
@@ -783,17 +838,19 @@ void SmackEngine::process(
                 ccVolume_ = static_cast<float>(value) / 127.0f;
             } else if (cc.controller == 74 && settings.useLegacyCcBrightness) {
                 ccBrightness_ = static_cast<float>(value) / 127.0f;
-            } else if (cc.controller == 120 || cc.controller == 123) {
-                synth_.reset();
-                wavPlayPosition_ = -1.0;
-                reversePlayHead_ = -1;
-                isReversing_ = false;
+            } else if (cc.controller == 64) {
+                setSustain(value >= 64, settings);
+            } else if (cc.controller == 120) {
+                panic();
+            } else if (cc.controller == 123) {
+                allNotesOff(settings);
             } else if (cc.controller == 121) {
                 ccVolume_ = 1.0f;
                 ccBrightness_ = 1.0f;
                 ccBodyGain_ = 1.0f;
                 ccWireGain_ = 1.0f;
                 ccTransientGain_ = 1.0f;
+                setSustain(false, settings);
             }
             const float gain = static_cast<float>(value) / 127.0f;
             if (settings.midiCcForBody > 0 && cc.controller == settings.midiCcForBody)
@@ -819,6 +876,12 @@ void SmackEngine::process(
         while (noteOffIdx < static_cast<int>(noteOffs.size()) && noteOffs[noteOffIdx].sampleOffset <= sample) {
             const auto& noteOff = noteOffs[noteOffIdx++];
             if (!useWavCache) {
+                if (sustainDown_ && settings.synth.fullAdsrEnabled) {
+                    sustainPendingNoteOff_ = true;
+                    sustainPendingNote_ = noteOff.noteNumber;
+                    sustainPendingChannel_ = noteOff.channel;
+                    continue;
+                }
                 auto activeSettings = settings.synth;
                 activeSettings.aftertouchValue = activePressure_;
                 synth_.noteOff(noteOff.noteNumber, noteOff.channel, activeSettings);

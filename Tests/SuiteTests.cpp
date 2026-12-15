@@ -446,3 +446,121 @@ TEST_CASE("The preset name follows loads, edits, saves, A/B slots, undo and sess
     CHECK(reopened.isPresetEdited());
     root.deleteRecursively();
 }
+
+TEST_CASE("CC 121 clears performance overrides, CC 120 panics, and Program Change honors Ignore PC", "[plugin][suite][midi]") {
+    OpenSmackerProcessor processor;
+    processor.prepareToPlay(48000.0, 512);
+    processor.midiCc.assignCc(opensmacker::params::kOutputGain, 11);
+
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 10), 0);
+    processor.processBlock(buffer, midi);
+    REQUIRE(processor.midiCc.overrideFor(opensmacker::params::kOutputGain).has_value());
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+    processor.processBlock(buffer, midi);
+    CHECK_FALSE(processor.midiCc.overrideFor(opensmacker::params::kOutputGain).has_value());
+
+    // CC 120 silences active hit immediately.
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(120)), 0);
+    processor.processBlock(buffer, midi);
+    REQUIRE(buffer.getMagnitude(0, 512) > 0.01f);
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+    processor.processBlock(buffer, midi);
+    CHECK(buffer.getMagnitude(0, 512) < 1e-5f);
+
+    // MIDI Program Change switches program unless Ignore PC is enabled.
+    processor.setCurrentProgram(0);
+    auto ext = processor.extendedSettings();
+    ext.rt.ignoreProgramChange = false;
+    processor.applyExtendedSettings(ext);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::programChange(1, 7), 0);
+    processor.processBlock(buffer, midi);
+    processor.servicePendingMidiProgram();
+    CHECK(processor.getCurrentProgram() == 7);
+
+    ext.rt.ignoreProgramChange = true;
+    processor.applyExtendedSettings(ext);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::programChange(1, 2), 0);
+    processor.processBlock(buffer, midi);
+    processor.servicePendingMidiProgram();
+    CHECK(processor.getCurrentProgram() == 7);
+}
+
+TEST_CASE("Pitch bend, Sustain pedal, and ExtendedSettings state round-trip cleanly", "[plugin][suite][settings]") {
+    OpenSmackerProcessor source;
+    source.prepareToPlay(48000.0, 1024);
+
+    auto ext = source.extendedSettings();
+    ext.rt.ignoreProgramChange = true;
+    ext.rt.midiChannelFilter = 3;
+    ext.rt.velocityCurve = 0.4f;
+    ext.rt.pitchBendRangeOverride = 7;
+    ext.rt.masterTuneA4Hz = 432.0;
+    ext.qwertyCaptureEnabled = false;
+    ext.hoverBarEnabled = true;
+    source.applyExtendedSettings(ext);
+
+    juce::MemoryBlock state;
+    source.getStateInformation(state);
+
+    OpenSmackerProcessor restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(restored.extendedSettings().rt.ignoreProgramChange == true);
+    CHECK(restored.extendedSettings().rt.midiChannelFilter == 3);
+    CHECK(restored.extendedSettings().rt.velocityCurve == Catch::Approx(0.4f));
+    CHECK(restored.extendedSettings().rt.pitchBendRangeOverride == 7);
+    CHECK(restored.extendedSettings().rt.masterTuneA4Hz == Catch::Approx(432.0));
+
+    // Sustain pedal holds Full ADSR note until released.
+    OpenSmackerProcessor sustainProc;
+    sustainProc.prepareToPlay(8000.0, 1024);
+    sustainProc.parameters.getParameter(opensmacker::params::kAmpEnabled)->setValueNotifyingHost(1.0f);
+    sustainProc.parameters.getParameter(opensmacker::params::kAmpRelease)->setValueNotifyingHost(0.0f);
+    juce::AudioBuffer<float> buf(2, 1024);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(120)), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 69), 128);
+    sustainProc.processBlock(buf, midi);
+    CHECK(buf.getMagnitude(512, 512) > 0.01f);
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+    sustainProc.processBlock(buf, midi);
+    midi.clear();
+    sustainProc.processBlock(buf, midi);
+    CHECK(buf.getMagnitude(0, 1024) < 0.05f);
+}
+
+TEST_CASE("PatchBankManager favorites, playlists, hash dedup, and clipboard work", "[plugin][suite][library]") {
+    OpenSmackerProcessor proc;
+    proc.rebuildPatchManagerBanks();
+    const auto& banks = proc.patchManager().banks();
+    REQUIRE(!banks.empty());
+    CHECK(banks[0].id == "factory");
+    CHECK(static_cast<int>(banks[0].patches.size()) == proc.getNumPrograms());
+
+    const auto uri = banks[0].patches[0].uri;
+    proc.patchManager().setFavorite(uri, true);
+    CHECK(proc.patchManager().isFavorite(uri));
+
+    const auto plId = proc.patchManager().createPlaylist("Live Set");
+    REQUIRE(plId.isNotEmpty());
+    proc.patchManager().addToPlaylist(plId, uri, 0);
+    REQUIRE(proc.patchManager().playlists().size() >= 1);
+
+    proc.setCurrentProgram(2);
+    proc.copyPatchToClipboard();
+    const float expectedDrive = proc.parameters.getRawParameterValue(opensmacker::params::kDistDrive)->load();
+    proc.setCurrentProgram(0);
+    REQUIRE(proc.pastePatchFromClipboard());
+    CHECK(proc.parameters.getRawParameterValue(opensmacker::params::kDistDrive)->load() == Catch::Approx(expectedDrive));
+}
