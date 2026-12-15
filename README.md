@@ -1,43 +1,55 @@
-# openSmacker v2.7.0
+# openSmacker
 
-[Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest)
+A tunable percussion synthesizer plugin for dance snares, toms, FM bells, and rim shots, combining modal shell synthesis, nonlinear snare wires, and four-mode transient shaping.
 
-## Beta
+[Download latest release](https://github.com/alanmarcero/openSmacker-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
-All of these plugins are in beta. The macOS and Linux builds are not up to date, so the Windows build is the one to use for now. A plugin can change dramatically from one release to the next, but the goal is for each one to keep getting better.
+![openSmacker](docs/screenshots/preview.png)
 
-openSmacker synthesizes pitched trance percussion. Play a short backbeat, tune a tom fill to your bass line, or hold a metallic note from a MIDI keyboard.
+## Features
 
-![The Hit editor with the Backbeat snare, its waveform, body tuning, strike and amplitude envelope](docs/screenshots/preview.png)
+openSmacker synthesizes four percussion voice types (`Snare`, `Tom`, `Bell`, `Rim`) across four editor views (`Hit`, `Layers`, `Effects`, and `MIDI`) with an `Advanced controls` toggle for extended filter, flam, and effects parameters.
 
-## Find a sound
+The synthesis engine combines three dry layers and pre-strike articulation:
+- Body uses a 3-mode struck 2-pole shell modal bank (Snare, Tom, Rim) or 4x oversampled FM synthesis (Bell), shaped through a ZDF TPT state-variable shell bandpass filter, ADAA tanh saturation, a two-stage pitch sweep (-24.0 to +36.0 st), and 12 dB/oct ZDF SVF high-pass and low-pass filters.
+- Wires offer four textures (`Snare wires` driven by an 8-comb bank coupled nonlinearly to bottom-head motion, `White sizzle`, `Velvet air`, and `Metallic ring`) with wire tension, attack/hold/decay/curve envelope, high-pass and low-pass filters, and stereo width.
+- Transient strike selects `Stick`, `Mallet`, `Rimshot` (oversampled three-mode wood and hoop excitation), or `Laser`, paired with 1 to 5 pre-strike flam hits with spacing, decay, timing humanization, and stereo spread.
 
-The **Preset** menu organizes 56 factory presets into six dance styles: 16 Uplifting and 8 each of Rolling, Progressive, Psy, Tech, and Classic. Each preset is one voice: snare, tom, bell, or rim. The menu shows the name of the loaded preset, factory or your own, and adds * after you edit it. **Previous**, **Next**, and **Audition hit** work on every page.
+Amplitude playback supports `One-shot` hits or `Hold notes` (`MIDI gate`) ADSR mode sustaining until a matching MIDI note-off (release up to 20 s). The `Hit` view shows a live waveform preview of the dry one-shot and a beat-synced drumhead graphic.
 
-Try *Backbeat* for a snare with tight wires, *Glass Pin* for a chime, *Floor Pocket* for a low tom, or *Dry Tap* for a short side accent. Snares and rim shots fall off into noise. Bells and toms keep a pitch. Harder strikes produce a brighter attack. Factory hits sit under the output limiter. The **Hit** page shows a preview of the dry one-shot. The illustrated drumhead in the sidebar pulses on the host beat, rests when playback stops, and runs on an internal clock in Standalone.
+The `Effects` view runs 4x oversampled ADAA pre-sum `Saturation` (`Tape`, `Tube`, `Hard clip`, `Wavefold`), a parallel stereo `Compressor`, an 8-line Householder FDN `Gated reverb` (decay 50 to 2500 ms, gate 0 to 600 ms), `Echo mix`, a host-synced `Reverse sync` swell (`Off`, `Beat end (sync)`, `Beat 4 auto`, `1/2 beat`, `1/4 beat`), and `Freeze hit` (which renders and embeds the hit in session state). The `Output` strip on `Hit` provides a note-snapped 3-band EQ (`E1`-`E3`, `B4`-`B6`, `A#7`-`A#9`, +/-12 dB), stereo width, output gain, a brickwall limiter, and a peak meter.
 
-## Play one-shots or held notes
+The `MIDI` view configures `Fixed (root)` or `Note tracking` pitch mode, separate velocity and aftertouch depth per layer (body, wires, strike), assignable per-layer CCs (defaults CC 20, 21, 22 with MIDI Learn), and host-synced rolls (`1/8`, `1/16`, `1/32`) with probability, velocity, accent velocity, accent interval (1 to 16), and a learnable roll note (default `A4`, note 69). Standard CC 7 (output), CC 74 (filter), CC 120/123 (all sound/notes off), and CC 121 (reset) are supported alongside right-click `Lock Param` and right-click MIDI CC (0-127) mapping.
 
-The factory sounds start in **One-shot**. Use **Body decay**, **Pitch sweep**, and the strike **Level** to fit the hit to your rhythm. On the **Layers** page, set the number and spacing of flam strikes, or adjust the wire texture, level and decay.
+Audio routing exposes the main stereo `Output` plus three optional dry auxiliary stereo buses (`Body`, `Wires`, `Transient`) with 0 samples of reported latency. The plugin ships with 56 factory presets across 6 dance styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic), searchable user presets with favorites in `Documents/Alan Marcero/openSmacker/Presets`, Undo/Redo (`Cmd/Ctrl+Z`, `Shift+Cmd/Ctrl+Z`), A/B compare, `Drag WAV` export, and 70% to 200% aspect-locked window scaling.
 
-Choose **Hold notes** under **MIDI gate** on the Hit page to sustain the voice from a keyboard. **Attack**, **Decay**, **Sustain**, and **Release** are editable in both views. A matching note-off on the same MIDI channel starts the release, which can run up to 20 seconds. The struck FM overtones fade while the body continues to sound. **Audition hit** and the host roll play one-shots.
+## Controls
 
-**Key tracking** on the Hit page moves the pitch with the MIDI note. At 0% every note plays A4. Set the velocity or aftertouch response separately for the body, wires, and transient.
+| View | Controls | Range / options |
+| --- | --- | --- |
+| Hit | Voice, Body decay, Pitch sweep, Body level, Key tracking, Strike type/level/frequency, MIDI gate ADSR, Output strip | 4 voices, Body decay 15-1200 ms, Pitch sweep -24 to +36 st, 4 strike types, Release 0-20 s, 3-band note EQ (+/-12 dB), Limiter ceiling -12 to 0 dB, Output -36 to +12 dB |
+| Layers | Flam hits (1-5, spacing, decay, humanize, spread, level), Wire texture/tension/decay/filters/width, Advanced: Shell Q, Pitch decay, Body/Strike HPF & LPF | 4 wire textures, Wire decay 15-1200 ms, Shell Q 0.5-15.0, Pitch decay 3-150 ms, Flam spacing 2-45 ms |
+| Effects | Saturation (type, drive, tone, mix), Compressor (threshold, ratio, attack, release, makeup, mix), Room reverb (size, decay, damping, gate, mix), Echo mix, Reverse sync/mix, Freeze hit | 4 saturation curves, Comp -40 to 0 dB (1:1-20:1), Reverb decay 50-2500 ms, Gate 0-600 ms, 5 reverse modes |
+| MIDI | Pitch mode, Per-layer velocity/aftertouch/CC (Body, Wires, Strike), Host roll (on/off, rate, probability, velocity, accent, accent every, roll note) | `Fixed (root)` / `Note tracking`, CCs 20/21/22 default + Learn, Roll `1/8` / `1/16` / `1/32` |
 
-## Shape and route the layers
+## Formats and platforms
 
-Enable **Advanced controls** for the transient filters, wire attack and hold, and flam humanization. In this view the **Layers** page adds a **Body detail** card with shell resonance, pitch decay, and the body filters. A control that has no effect in the current state, such as flam spacing with one hit, draws dimmed but stays editable, and its tooltip says what turns it on. On/off buttons show a light. Each card's **Lock** keeps that card's values when you load a preset, and locked controls stay editable.
+`CMakeLists.txt` configures the plugin for `VST3`, `AU`, `LV2`, and `Standalone` targets (with `AU` built on macOS).
 
-The **Hit** page includes the **Output** strip (dual-layer 3-band EQ with ±12 dB gain and note-snapped frequency selection across two octaves per band, stereo width, output gain, brickwall limiter, and a peak meter in dBFS) alongside body tuning, transient strike, and amplitude envelope. The meter's line holds the highest peak for a second, and its top light stays on after a peak above 0 dBFS until you click it.
+All plugins in this collection are in beta. Prebuilt GitHub releases currently ship Windows x64 binaries (`openSmacker-Windows.zip`), while macOS and Linux release builds are not yet kept up to date.
 
-On **Effects**, choose Tape, Tube, Hard Clip, or Wavefold saturation. Advanced controls include compression, gated reverb, a tempo-synced reverse swell, and **Freeze hit**, which stores a rendered hit in the project and plays it in place of the synth. While a hit is frozen, the Hit page draws that hit with an **Unfreeze** button, and the controls it bypasses draw dimmed. **Drag WAV** pulls the frozen hit out of the plugin as a WAV file. With no frozen hit, it renders a fresh one. Three additional stereo output buses carry the dry body, wires, and transient.
+## Build from source
 
-The window keeps its aspect ratio and scales from 70% to 200% of the design size. The project remembers the size. **Undo** and **Redo** step through parameter edits, including Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z. **A** and **B** keep two copies of the sound; **A to B** and **B to A** copy between them. **Presets** opens the factory bank and your own sounds inside the editor, with search and favorites. Save, rename, and delete write user presets to Documents/Alan Marcero/openSmacker/Presets. Before Save replaces a preset with the same name, or Delete removes one, the button asks again; click it a second time within three seconds to confirm. Factory presets stay read-only.
+Requires CMake 3.22 or newer and a C++20 compiler. CMake fetches JUCE 8.0.9 and Catch2 v3.9.1 via `FetchContent`.
 
-The roll note shows a note name and accepts a typed name such as C#4. Its **Learn** takes the next note. A second click, Escape, or ten seconds without input cancels **Learn**. Use host-synced eighth-, sixteenth-, or thirty-second-note rolls and adjust their probability, velocity, and accent. Assign a CC to each layer by typing its number or with **Learn**, which takes the next controller the plugin receives. **Off** turns a slot off. CC 7 controls output, CC 74 controls the air filter, CC 120 and 123 stop sound, and CC 121 resets controllers.
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build --output-on-failure
+```
 
-## Formats and license
+On multi-config generators such as Visual Studio or Xcode, pass `-C Release` to `ctest`.
 
-VST3, LV2, and Standalone are available on macOS, Windows, and Linux. AU is available on macOS. Earlier projects open as **Custom sound** with their saved parameters, original synthesis, section locks and embedded audio. Selecting a new factory program loads the new sound.
+## License
 
-AGPL-3.0. See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE). JUCE remains under its own license.
