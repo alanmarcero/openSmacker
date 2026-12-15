@@ -23,11 +23,13 @@ OpenSmackerProcessor::OpenSmackerProcessor()
         [this] { return copySoundState(false); },
         [this](const juce::ValueTree& tree) { applySoundState(tree, false); });
     std::ranges::for_each(getParameters(), [this](juce::AudioProcessorParameter* parameter) { parameter->addListener(this); });
+    lastSession_.initialize();
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) startTimerHz(30);
 }
 
 OpenSmackerProcessor::~OpenSmackerProcessor() {
     stopTimer();
+    lastSession_.shutdown();
     std::ranges::for_each(getParameters(), [this](juce::AudioProcessorParameter* parameter) { parameter->removeListener(this); });
 }
 
@@ -312,6 +314,8 @@ void OpenSmackerProcessor::setCurrentProgram(int index) {
         }
         parameters.state.setProperty("presetName", juce::String(presets[static_cast<size_t>(index)].name), nullptr);
         presetEdited_.store(false);
+        updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
+        lastSession_.markDirty();
     }
 }
 
@@ -425,34 +429,40 @@ void OpenSmackerProcessor::getStateInformation(juce::MemoryBlock& destData) {
 }
 
 void OpenSmackerProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    if (lastSession_.shouldIgnoreIncomingState())
+        return;
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState == nullptr || !xmlState->hasTagName(parameters.state.getType()))
         return;
-    auto state = juce::ValueTree::fromXml(*xmlState);
-    if (state.hasProperty("editorWidth"))
-        editorWidth_.store(juce::jlimit(suite::kMinEditorWidth, suite::kMaxEditorWidth, int(state.getProperty("editorWidth"))));
-    if (state.hasProperty("editorHeight"))
-        editorHeight_.store(juce::jlimit(suite::kMinEditorHeight, suite::kMaxEditorHeight, int(state.getProperty("editorHeight"))));
-    const bool hadAb = ab_.readProperties(state);
-    midiCc.restoreState(state);
-    applySoundState(state, true);
-    if (!hadAb)
-        ab_.arm(copySoundState(true));
-    if (undo_ != nullptr)
-        undo_->resetHistory(ab_.active());
-    if (auto* editor = getActiveEditor()) {
-        const int width = editorWidth_.load();
-        const int height = editorHeight_.load();
-        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread()) {
-            editor->setSize(width, height);
-        } else {
-            juce::Component::SafePointer<juce::AudioProcessorEditor> safeEditor(editor);
-            juce::MessageManager::callAsync([safeEditor, width, height]() mutable {
-                if (safeEditor != nullptr)
-                    safeEditor->setSize(width, height);
-            });
+    {
+        auto suppressDirty = lastSession_.suppressMarkingDirty();
+        auto state = juce::ValueTree::fromXml(*xmlState);
+        if (state.hasProperty("editorWidth"))
+            editorWidth_.store(juce::jlimit(suite::kMinEditorWidth, suite::kMaxEditorWidth, int(state.getProperty("editorWidth"))));
+        if (state.hasProperty("editorHeight"))
+            editorHeight_.store(juce::jlimit(suite::kMinEditorHeight, suite::kMaxEditorHeight, int(state.getProperty("editorHeight"))));
+        const bool hadAb = ab_.readProperties(state);
+        midiCc.restoreState(state);
+        applySoundState(state, true);
+        if (!hadAb)
+            ab_.arm(copySoundState(true));
+        if (undo_ != nullptr)
+            undo_->resetHistory(ab_.active());
+        if (auto* editor = getActiveEditor()) {
+            const int width = editorWidth_.load();
+            const int height = editorHeight_.load();
+            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread()) {
+                editor->setSize(width, height);
+            } else {
+                juce::Component::SafePointer<juce::AudioProcessorEditor> safeEditor(editor);
+                juce::MessageManager::callAsync([safeEditor, width, height]() mutable {
+                    if (safeEditor != nullptr)
+                        safeEditor->setSize(width, height);
+                });
+            }
         }
     }
+    lastSession_.onExternalStateRestored();
 }
 
 bool OpenSmackerProcessor::undo() {
@@ -476,6 +486,8 @@ void OpenSmackerProcessor::selectAbSlot(int slot) {
                    else
                        applySoundState(tree, true);
                });
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenSmackerProcessor::copyAbSlot(int from, int to) {
@@ -489,11 +501,17 @@ void OpenSmackerProcessor::copyAbSlot(int from, int to) {
              });
     if (undo_ != nullptr)
         undo_->clearSlot(to);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenSmackerProcessor::setEditorSize(int width, int height) noexcept {
-    editorWidth_.store(juce::jlimit(suite::kMinEditorWidth, suite::kMaxEditorWidth, width));
-    editorHeight_.store(juce::jlimit(suite::kMinEditorHeight, suite::kMaxEditorHeight, height));
+    const int w = juce::jlimit(suite::kMinEditorWidth, suite::kMaxEditorWidth, width);
+    const int h = juce::jlimit(suite::kMinEditorHeight, suite::kMaxEditorHeight, height);
+    const int prevW = editorWidth_.exchange(w);
+    const int prevH = editorHeight_.exchange(h);
+    if (getActiveEditor() != nullptr && (prevW != w || prevH != h))
+        lastSession_.markDirty();
 }
 
 void OpenSmackerProcessor::setPresetDocumentsRoot(juce::File documentsRoot) {
@@ -549,6 +567,8 @@ bool OpenSmackerProcessor::loadUserPresetXml(const juce::String& name, const juc
         }
         parameters.state.setProperty("presetName", name, nullptr);
         presetEdited_.store(false);
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
         return true;
     }
     return false;

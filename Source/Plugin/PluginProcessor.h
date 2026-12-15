@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../suite/LastSessionState.h"
 #include "../suite/MidiCcMapping.h"
 
 #include "SmackEngine.h"
@@ -135,4 +136,5 @@ private:
     std::vector<opensmacker::core::MidiNoteOff> midiNoteOffs_;
     std::vector<opensmacker::core::MidiCcEvent> midiCcEvents_;
     std::vector<opensmacker::core::MidiPressureEvent> midiPressureEvents_;
+    suite::LastSessionState lastSession_{ *this, "openSmacker" };
 };
