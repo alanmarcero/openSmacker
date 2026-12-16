@@ -485,7 +485,7 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     auto nextMidi = midi.cbegin();
     bool audition = auditionPending_.exchange(false);
     float blockPeak = 0.0f;
-    renderMidiCcSpans(midi, numSamples, midiCc, [&](int start, int length) {
+    const auto renderSpan = [&](int start, int length) {
         auto position = transport;
         if (start != 0 && position.ppqPosition) *position.ppqPosition += start * beatsPerSample;
         const auto append = []<typename Event>(std::vector<Event>& events, const Event& value) {
@@ -659,6 +659,19 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                 midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
             blockPeak = std::max(blockPeak, engine_.currentPeak());
         }
+    };
+    const int monoMaxSpan = isMonoMain ? static_cast<int>(monoScratchR_.size()) : 0;
+    renderMidiCcSpans(midi, numSamples, midiCc, [&](int spanStart, int spanLen) {
+        if (monoMaxSpan > 0 && spanLen > monoMaxSpan) {
+            int pos = 0;
+            while (pos < spanLen) {
+                const int chunk = std::min(spanLen - pos, monoMaxSpan);
+                renderSpan(spanStart + pos, chunk);
+                pos += chunk;
+            }
+            return;
+        }
+        renderSpan(spanStart, spanLen);
     });
 
     auto& audioBridge = suite::StandaloneAudioBridge::instance();
