@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.9.0
+
+- Upgrades with shared commercial suite library, MIDI/panic fixes, and CLAP plugin format.
+- Guards multi-bus mono buffer bounds with zero-allocation oversized mono block chunking, preserves locked master section across state/preset recall, and fixes temp WAV overwrite and Linux standalone config path.
+
 ## v2.8.8
 
 - Unifies parameter locking across all parameters under a single Right/Alt-click `Lock Param` menu item (checked when enabled) and removes separate lock icons and section locks.
