@@ -157,6 +157,7 @@ private:
     std::atomic<int> synthModel_{ 2 };
     std::unordered_map<std::string, std::atomic<bool>> paramLocks_;
     double sampleRate_ = 48000.0;
+    std::vector<float> monoScratchR_{ std::size_t{ 4096 }, 0.0f };
     std::vector<opensmacker::core::MidiTrigger> midiTriggers_;
     std::vector<opensmacker::core::MidiNoteOff> midiNoteOffs_;
     std::vector<opensmacker::core::MidiCcEvent> midiCcEvents_;

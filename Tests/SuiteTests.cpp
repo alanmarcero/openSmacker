@@ -564,3 +564,81 @@ TEST_CASE("PatchBankManager favorites, playlists, hash dedup, and clipboard work
     REQUIRE(proc.pastePatchFromClipboard());
     CHECK(proc.parameters.getRawParameterValue(opensmacker::params::kDistDrive)->load() == Catch::Approx(expectedDrive));
 }
+
+TEST_CASE("openSmacker mono/partial-bus buffer bounds safety and lockMasterSection recall", "[plugin][suite][mono][masterlock]") {
+    OpenSmackerProcessor proc;
+    proc.prepareToPlay(48000.0, 512);
+
+    // 1-channel buffer (128 and 2048 samples) under stereo main bus must render finite mono audio without OOB
+    for (int n : { 128, 2048 }) {
+        juce::AudioBuffer<float> mono(1, n);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(120)), 0);
+        proc.processBlock(mono, midi);
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float s = mono.getSample(0, i);
+            REQUIRE(std::isfinite(s));
+            peak = std::max(peak, std::abs(s));
+        }
+        CHECK(peak > 0.005f);
+    }
+
+    // 2-channel buffer even when aux buses are enabled in layout must not OOB
+    auto layout = proc.getBusesLayout();
+    for (int b = 1; b < layout.outputBuses.size(); ++b)
+        layout.outputBuses.getReference(b) = juce::AudioChannelSet::stereo();
+    if (proc.checkBusesLayoutSupported(layout))
+        proc.setBusesLayout(layout);
+    {
+        juce::AudioBuffer<float> twoCh(2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(110)), 0);
+        proc.processBlock(twoCh, midi);
+        CHECK(twoCh.getMagnitude(0, 256) > 0.005f);
+    }
+
+    // lockMasterSection preserves master output/limiter across setStateInformation() and setCurrentProgram()
+    auto setVal = [](OpenSmackerProcessor& p, const char* id, float v) {
+        auto* param = p.parameters.getParameter(id);
+        REQUIRE(param != nullptr);
+        param->setValueNotifyingHost(param->convertTo0to1(v));
+    };
+    OpenSmackerProcessor src;
+    setVal(src, opensmacker::params::kOutputGain, 3.0f);
+    setVal(src, opensmacker::params::kLimiterEnabled, 0.0f);
+    setVal(src, opensmacker::params::kLimiterCeiling, -0.2f);
+    auto extSrc = src.extendedSettings();
+    extSrc.rt.lockMasterSection = false;
+    extSrc.rt.masterVolumeDb = 1.5f;
+    extSrc.rt.limiterMode = 0;
+    extSrc.rt.limiterCeilingDb = -0.1f;
+    src.applyExtendedSettings(extSrc);
+    juce::MemoryBlock state;
+    src.getStateInformation(state);
+
+    OpenSmackerProcessor dst;
+    setVal(dst, opensmacker::params::kOutputGain, -6.0f);
+    setVal(dst, opensmacker::params::kLimiterEnabled, 1.0f);
+    setVal(dst, opensmacker::params::kLimiterCeiling, -2.5f);
+    auto extDst = dst.extendedSettings();
+    extDst.rt.lockMasterSection = true;
+    extDst.rt.masterVolumeDb = -4.5f;
+    extDst.rt.limiterMode = 2;
+    extDst.rt.limiterCeilingDb = -1.8f;
+    dst.applyExtendedSettings(extDst);
+
+    dst.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(dst.extendedSettings().rt.lockMasterSection);
+    CHECK(dst.extendedSettings().rt.masterVolumeDb == Catch::Approx(-4.5f));
+    CHECK(dst.extendedSettings().rt.limiterMode == 2);
+    CHECK(dst.extendedSettings().rt.limiterCeilingDb == Catch::Approx(-1.8f));
+    CHECK(dst.parameters.getRawParameterValue(opensmacker::params::kOutputGain)->load() == Catch::Approx(-6.0f).margin(0.1f));
+    CHECK(dst.parameters.getRawParameterValue(opensmacker::params::kLimiterEnabled)->load() > 0.5f);
+    CHECK(dst.parameters.getRawParameterValue(opensmacker::params::kLimiterCeiling)->load() == Catch::Approx(-2.5f).margin(0.1f));
+
+    dst.setCurrentProgram(4);
+    CHECK(dst.parameters.getRawParameterValue(opensmacker::params::kOutputGain)->load() == Catch::Approx(-6.0f).margin(0.1f));
+    CHECK(dst.parameters.getRawParameterValue(opensmacker::params::kLimiterEnabled)->load() > 0.5f);
+    CHECK(dst.parameters.getRawParameterValue(opensmacker::params::kLimiterCeiling)->load() == Catch::Approx(-2.5f).margin(0.1f));
+}

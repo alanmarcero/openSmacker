@@ -400,6 +400,7 @@ bool OpenSmackerProcessor::hasLockedParams() const noexcept {
 void OpenSmackerProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     engine_.prepare(sampleRate);
     sampleRate_ = sampleRate;
+    monoScratchR_.assign(static_cast<std::size_t>(std::max(samplesPerBlock, 4096)), 0.0f);
     const auto capacity = static_cast<size_t>(std::max(256, samplesPerBlock * 4));
     midiTriggers_.reserve(capacity);
     midiNoteOffs_.reserve(capacity);
@@ -425,19 +426,19 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     juce::ScopedNoDenormals noDenormals;
 
     const int numSamples = buffer.getNumSamples();
-    const int numChannels = buffer.getNumChannels();
+    const int totalBufCh = buffer.getNumChannels();
+    if (numSamples <= 0 || totalBufCh <= 0) {
+        return;
+    }
 
-    for (int ch = 0; ch < numChannels; ++ch) {
+    for (int ch = 0; ch < totalBufCh; ++ch) {
         buffer.clear(ch, 0, numSamples);
     }
 
-    if (numChannels < 2) {
-        return;
-    }
-
-    auto mainOutput = getBusBuffer(buffer, false, 0);
-    if (mainOutput.getNumChannels() < 2)
-        return;
+    // Bounds-checked directly against buffer.getNumChannels() so mono/partial buffers never read OOB.
+    const int bus0Ch = getChannelCountOfBus(false, 0);
+    const int mainCh = std::min(totalBufCh, std::max(1, bus0Ch));
+    const bool isMonoMain = (mainCh < 2);
 
     opensmacker::core::Transport transport;
     bool hostTimeline = false;
@@ -459,9 +460,19 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
-    auto bodyOutput = getBusBuffer(buffer, false, 1);
-    auto wireOutput = getBusBuffer(buffer, false, 2);
-    auto transientOutput = getBusBuffer(buffer, false, 3);
+    int chOff = bus0Ch;
+    const auto safeStereoBusOffset = [&](int busIdx) -> int {
+        if (busIdx >= getBusCount(false)) return -1;
+        const int busCh = getChannelCountOfBus(false, busIdx);
+        const int off = chOff;
+        chOff += busCh;
+        if (getBus(false, busIdx)->isEnabled() && busCh >= 2 && off >= 0 && off + 2 <= totalBufCh)
+            return off;
+        return -1;
+    };
+    const int bodyCh = safeStereoBusOffset(1);
+    const int wireCh = safeStereoBusOffset(2);
+    const int transientCh = safeStereoBusOffset(3);
 
     const auto rt = rtSettings_.read();
     if (panicPending_.exchange(false, std::memory_order_acq_rel)) {
@@ -614,34 +625,48 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
 
         opensmacker::core::LayerOutputChannels layerOutputs;
-        if (bodyOutput.getNumChannels() >= 2) {
-            layerOutputs.bodyLeft = bodyOutput.getWritePointer(0, start);
-            layerOutputs.bodyRight = bodyOutput.getWritePointer(1, start);
+        if (bodyCh >= 0) {
+            layerOutputs.bodyLeft = buffer.getWritePointer(bodyCh, start);
+            layerOutputs.bodyRight = buffer.getWritePointer(bodyCh + 1, start);
         }
-        if (wireOutput.getNumChannels() >= 2) {
-            layerOutputs.wireLeft = wireOutput.getWritePointer(0, start);
-            layerOutputs.wireRight = wireOutput.getWritePointer(1, start);
+        if (wireCh >= 0) {
+            layerOutputs.wireLeft = buffer.getWritePointer(wireCh, start);
+            layerOutputs.wireRight = buffer.getWritePointer(wireCh + 1, start);
         }
-        if (transientOutput.getNumChannels() >= 2) {
-            layerOutputs.transientLeft = transientOutput.getWritePointer(0, start);
-            layerOutputs.transientRight = transientOutput.getWritePointer(1, start);
+        if (transientCh >= 0) {
+            layerOutputs.transientLeft = buffer.getWritePointer(transientCh, start);
+            layerOutputs.transientRight = buffer.getWritePointer(transientCh + 1, start);
         }
-        float* channelPointers[2] = { mainOutput.getWritePointer(0, start), mainOutput.getWritePointer(1, start) };
         auto settings = currentSettings(&midiCc);
         const float pbRange = rt.pitchBendRangeOverride > 0 ? static_cast<float>(rt.pitchBendRangeOverride) : 2.0f;
         settings.synth.pitchBendSemitones = pitchBendNorm_ * pbRange;
         if (std::abs(rt.masterTuneA4Hz - 440.0) > 0.001 || std::abs(rt.masterTuneCents) > 0.001)
             settings.synth.fineCents += static_cast<float>(1200.0 * std::log2(rt.masterTuneA4Hz / 440.0) + rt.masterTuneCents);
-        engine_.process(settings, position, midiTriggers_, channelPointers, 2, length,
-            midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
-        blockPeak = std::max(blockPeak, engine_.currentPeak());
+        if (isMonoMain) {
+            if (static_cast<std::size_t>(length) <= monoScratchR_.size()) {
+                std::fill_n(monoScratchR_.data(), static_cast<std::size_t>(length), 0.0f);
+                float* channelPointers[2] = { buffer.getWritePointer(0, start), monoScratchR_.data() };
+                engine_.process(settings, position, midiTriggers_, channelPointers, 2, length,
+                    midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
+                float* outL = buffer.getWritePointer(0, start);
+                for (int i = 0; i < length; ++i)
+                    outL[i] = 0.5f * (outL[i] + monoScratchR_[static_cast<std::size_t>(i)]);
+                blockPeak = std::max(blockPeak, engine_.currentPeak());
+            }
+        } else {
+            float* channelPointers[2] = { buffer.getWritePointer(0, start), buffer.getWritePointer(1, start) };
+            engine_.process(settings, position, midiTriggers_, channelPointers, 2, length,
+                midiCcEvents_, midiPressureEvents_, layerOutputs, midiNoteOffs_);
+            blockPeak = std::max(blockPeak, engine_.currentPeak());
+        }
     });
 
     auto& audioBridge = suite::StandaloneAudioBridge::instance();
-    audioBridge.mixMetronomeIfEnabled(mainOutput.getWritePointer(0), mainOutput.getWritePointer(1),
-                                      numSamples, sampleRate_);
-    const float* tapPtrs[2] = { mainOutput.getReadPointer(0), mainOutput.getReadPointer(1) };
-    audioBridge.tapAudioBlock(tapPtrs, 2, numSamples);
+    float* outL = buffer.getWritePointer(0);
+    float* outR = isMonoMain ? nullptr : buffer.getWritePointer(1);
+    audioBridge.mixMetronomeIfEnabled(outL, outR, numSamples, sampleRate_);
+    const float* tapPtrs[2] = { buffer.getReadPointer(0), isMonoMain ? buffer.getReadPointer(0) : buffer.getReadPointer(1) };
+    audioBridge.tapAudioBlock(tapPtrs, isMonoMain ? 1 : 2, numSamples);
 
     const auto& hit = engine_.lastTrigger();
     displayLastNote.store(hit.audition ? kAuditionNote : hit.note, std::memory_order_relaxed);
@@ -704,7 +729,13 @@ void OpenSmackerProcessor::setCurrentProgram(int index) {
         currentProgram_ = index;
         synthModel_.store(2);
         opensmacker::presets::apply(presets[static_cast<size_t>(index)], parameters,
-                                    [this](const juce::String& id) { return isParamLocked(id); });
+                                    [this](const juce::String& id) {
+                                        if (isParamLocked(id)) return true;
+                                        return extSettings_.rt.lockMasterSection
+                                            && (id == opensmacker::params::kOutputGain
+                                                || id == opensmacker::params::kLimiterEnabled
+                                                || id == opensmacker::params::kLimiterCeiling);
+                                    });
         if (!isParamLocked(opensmacker::params::kPreset)) {
             if (auto* param = parameters.getParameter(opensmacker::params::kPreset)) {
                 param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(index)));
@@ -840,6 +871,17 @@ void OpenSmackerProcessor::setStateInformation(const void* data, int sizeInBytes
         return;
     {
         auto suppressDirty = lastSession_.suppressMarkingDirty();
+        const bool prevLock = extSettings_.rt.lockMasterSection;
+        const float prevDb = extSettings_.rt.masterVolumeDb;
+        const int prevLimMode = extSettings_.rt.limiterMode;
+        const float prevLimCeil = extSettings_.rt.limiterCeilingDb;
+        const float prevOut = (prevLock && parameters.getParameter(opensmacker::params::kOutputGain))
+            ? parameters.getParameter(opensmacker::params::kOutputGain)->getValue() : 0.0f;
+        const float prevLimOn = (prevLock && parameters.getParameter(opensmacker::params::kLimiterEnabled))
+            ? parameters.getParameter(opensmacker::params::kLimiterEnabled)->getValue() : 0.0f;
+        const float prevCeil = (prevLock && parameters.getParameter(opensmacker::params::kLimiterCeiling))
+            ? parameters.getParameter(opensmacker::params::kLimiterCeiling)->getValue() : 0.0f;
+
         auto state = juce::ValueTree::fromXml(*xmlState);
         if (state.hasProperty("editorWidth"))
             editorWidth_.store(juce::jlimit(suite::kMinEditorWidth, suite::kMaxEditorWidth, int(state.getProperty("editorWidth"))));
@@ -851,11 +893,22 @@ void OpenSmackerProcessor::setStateInformation(const void* data, int sizeInBytes
             if (auto extXml = extTree.createXml()) {
                 suite::ExtendedSettings restored;
                 restored.fromXml(extXml.get());
+                if (prevLock) {
+                    restored.rt.lockMasterSection = true;
+                    restored.rt.masterVolumeDb = prevDb;
+                    restored.rt.limiterMode = prevLimMode;
+                    restored.rt.limiterCeilingDb = prevLimCeil;
+                }
                 extSettings_ = restored;
                 rtSettings_.publish(extSettings_.rt);
             }
         }
         applySoundState(state, true);
+        if (prevLock) {
+            if (auto* p = parameters.getParameter(opensmacker::params::kOutputGain)) p->setValueNotifyingHost(prevOut);
+            if (auto* p = parameters.getParameter(opensmacker::params::kLimiterEnabled)) p->setValueNotifyingHost(prevLimOn);
+            if (auto* p = parameters.getParameter(opensmacker::params::kLimiterCeiling)) p->setValueNotifyingHost(prevCeil);
+        }
         if (!hadAb)
             ab_.arm(copySoundState(true));
         if (undo_ != nullptr)
@@ -970,12 +1023,24 @@ bool OpenSmackerProcessor::loadUserPresetXml(const juce::String& name, const juc
             if (auto* param = parameters.getParameter(paramId))
                 lockedValues.emplace_back(paramId, param->getValue());
         }
+        const bool lockMaster = extSettings_.rt.lockMasterSection;
+        const float prevOut = (lockMaster && parameters.getParameter(opensmacker::params::kOutputGain))
+            ? parameters.getParameter(opensmacker::params::kOutputGain)->getValue() : 0.0f;
+        const float prevLimOn = (lockMaster && parameters.getParameter(opensmacker::params::kLimiterEnabled))
+            ? parameters.getParameter(opensmacker::params::kLimiterEnabled)->getValue() : 0.0f;
+        const float prevCeil = (lockMaster && parameters.getParameter(opensmacker::params::kLimiterCeiling))
+            ? parameters.getParameter(opensmacker::params::kLimiterCeiling)->getValue() : 0.0f;
         applySoundState(tree, true);
         unlockAllParams();
         for (const auto& [paramId, normValue] : lockedValues) {
             setParamLocked(paramId, true);
             if (auto* param = parameters.getParameter(paramId))
                 param->setValueNotifyingHost(normValue);
+        }
+        if (lockMaster) {
+            if (auto* p = parameters.getParameter(opensmacker::params::kOutputGain)) p->setValueNotifyingHost(prevOut);
+            if (auto* p = parameters.getParameter(opensmacker::params::kLimiterEnabled)) p->setValueNotifyingHost(prevLimOn);
+            if (auto* p = parameters.getParameter(opensmacker::params::kLimiterCeiling)) p->setValueNotifyingHost(prevCeil);
         }
         parameters.state.setProperty("presetName", name, nullptr);
         presetEdited_.store(false);
