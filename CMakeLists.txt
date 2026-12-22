@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(OpenSmacker VERSION 2.9.0 LANGUAGES C CXX)
+project(OpenSmacker VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,10 +17,13 @@ include(FetchContent)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
 
 add_library(opensmacker_core STATIC
-    Source/Core/SmackSynth.cpp
+    Source/Core/Layers.cpp
+    Source/Core/SmackVoice.cpp
+    Source/Core/HitPool.cpp
     Source/Core/Effects.cpp
     Source/Core/SmackEngine.cpp)
-target_include_directories(opensmacker_core PUBLIC Source/Core)
+# A system include, because the plugin warns about the defaulted == of the settings, which compares floats.
+target_include_directories(opensmacker_core SYSTEM PUBLIC Source/Core)
 set_target_properties(opensmacker_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(OS_BUILD_PLUGIN)
@@ -53,23 +56,25 @@ if(OS_BUILD_PLUGIN)
 
     target_sources(OpenSmacker PRIVATE
         Source/Plugin/Parameters.cpp
+        Source/Plugin/ParameterRouting.cpp
+        Source/Plugin/SoundState.cpp
         Source/Plugin/Presets.cpp
+        Source/Plugin/PatchBanks.cpp
+        Source/Plugin/MidiInput.cpp
+        Source/Plugin/PluginProcessor.cpp
         Source/Plugin/EdmLookAndFeel.cpp
         Source/Plugin/Controls.cpp
+        Source/Plugin/Displays.cpp
         Source/Plugin/Panels.cpp
-        Source/Plugin/PluginProcessor.cpp
         Source/Plugin/PluginEditor.cpp
         Source/suite/ParameterUndo.cpp
         Source/suite/AbCompare.cpp
-        Source/suite/PresetStore.cpp
-        Source/suite/PresetBrowser.cpp
-        Source/suite/WavDragButton.cpp
+        Source/suite/PresetLibrary.cpp
         Source/suite/SuiteBar.cpp)
 
     target_include_directories(OpenSmacker PRIVATE
-        Source/Core
         Source/Plugin
-        Source/suite)
+        Source)
 
     target_compile_definitions(OpenSmacker PUBLIC
         JUCE_WEB_BROWSER=0
@@ -102,9 +107,10 @@ if(OS_BUILD_TESTS)
     FetchContent_MakeAvailable(Catch2)
 
     add_executable(opensmacker_tests
-        Tests/SmackSynthTests.cpp
+        Tests/DspTests.cpp
+        Tests/VoiceTests.cpp
         Tests/EffectsTests.cpp
-        Tests/SmackEngineTests.cpp)
+        Tests/EngineTests.cpp)
 
     target_include_directories(opensmacker_tests PRIVATE Tests)
     target_link_libraries(opensmacker_tests PRIVATE opensmacker_core Catch2::Catch2WithMain)
@@ -114,12 +120,23 @@ if(OS_BUILD_TESTS)
     catch_discover_tests(opensmacker_tests)
 
     if(OS_BUILD_PLUGIN)
-        add_executable(opensmacker_plugin_tests Tests/PluginTests.cpp Tests/SuiteTests.cpp)
-        target_include_directories(opensmacker_plugin_tests PRIVATE Source/Plugin Source/Core Source/suite)
+        add_executable(opensmacker_plugin_tests
+            Tests/ParameterTests.cpp
+            Tests/PresetTests.cpp
+            Tests/SoundStateTests.cpp
+            Tests/SuiteTests.cpp
+            Tests/PatchBankTests.cpp
+            Tests/MidiInputTests.cpp
+            Tests/ProcessorTests.cpp
+            Tests/EditorTests.cpp)
+        target_include_directories(opensmacker_plugin_tests PRIVATE Source/Plugin Source Tests)
+        target_include_directories(opensmacker_plugin_tests SYSTEM PRIVATE Source/Core)
         target_compile_definitions(opensmacker_plugin_tests PRIVATE
-            OPENSMACKER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+            OPENSMACKER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/Tests/fixtures"
             $<TARGET_PROPERTY:OpenSmacker,COMPILE_DEFINITIONS>)
         target_link_libraries(opensmacker_plugin_tests PRIVATE OpenSmacker juce::juce_audio_utils Catch2::Catch2WithMain)
-        catch_discover_tests(opensmacker_plugin_tests)
+        # The tests that listen to the presets share one set of renders, so they share one process.
+        catch_discover_tests(opensmacker_plugin_tests TEST_SPEC "~[audio]")
+        add_test(NAME "Preset sounds" COMMAND opensmacker_plugin_tests "[audio]")
     endif()
 endif()

@@ -1,857 +1,330 @@
 #include "Panels.h"
-#include "../suite/MidiCcControls.h"
+
+#include "Displays.h"
 #include "Parameters.h"
-#include "PluginProcessor.h"
 #include "Theme.h"
+#include "suite/EqNotes.h"
+
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <numeric>
 #include <ranges>
 
 namespace opensmacker::ui {
-
-void showParameterLockMenu(OpenSmackerProcessor& processor, juce::Component& target,
-                           const juce::String& paramId, juce::Point<int> screenPos) {
-    auto* param = processor.parameters.getParameter(paramId);
-    if (param == nullptr)
-        return;
-    const bool locked = processor.isParamLocked(paramId);
-
-    juce::PopupMenu menu;
-    menu.addItem(1, "Lock Param", true, locked);
-
-    juce::PopupMenu midiCc;
-    processor.midiCc.addMenuItems(midiCc, paramId);
-    menu.addSubMenu("MIDI CC", midiCc);
-
-    juce::PopupMenu valueMenu;
-    std::vector<float> valueItems;
-    processor.midiCc.addValueMenuItems(valueMenu, paramId, valueItems);
-    menu.addSubMenu("Value", valueMenu);
-
-    menu.addSeparator();
-    menu.addItem(2, "Reset to Default");
-    menu.addItem(3, "Enter Value...");
-    menu.addItem(4, "Copy Value");
-    menu.addItem(5, "Paste Value");
-
-    juce::Component::SafePointer<juce::Component> safeTarget(&target);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
-                       [safeTarget, &processor, paramId, locked, values = std::move(valueItems)](int result) {
-                           if (safeTarget == nullptr || result <= 0)
-                               return;
-                           if (processor.midiCc.applyMenuItem(paramId, result)
-                               || processor.midiCc.applyValueMenuItem(paramId, result, values))
-                               return;
-                           if (result == 1)
-                               processor.setParamLocked(paramId, !locked);
-                           else if (result == 2)
-                               processor.midiCc.resetParamToDefault(paramId);
-                           else if (result == 3)
-                               processor.midiCc.promptDirectValueEntry(paramId, *safeTarget);
-                           else if (result == 4)
-                               processor.midiCc.copyParamValue(paramId);
-                           else if (result == 5)
-                               processor.midiCc.pasteParamValue(paramId);
-                       });
-}
-
 namespace {
-constexpr int kStageVoiceWidth = 194;
 
-// Slider text boxes and stepper buttons keep their own tooltips.
-void setTooltipDeep(juce::Component& component, const juce::String& text) {
-    if (auto* client = dynamic_cast<juce::SettableTooltipClient*>(&component))
-        client->setTooltip(text);
-    std::ranges::for_each(component.getChildren(), [&text](juce::Component* child) { setTooltipDeep(*child, text); });
-}
+using Routing = const ParameterRouting&;
 
-// Each step sets its parameter from the next controller number or note the source reports.
-class LearnControl : public juce::Component, public juce::Timer {
+constexpr int kCardGap = 8;
+constexpr int kControlGap = 4;
+constexpr bool kAdvanced = true;
+
+enum class Header { top, side, small };
+// The room around the controls, in the order of Header.
+const std::array<juce::BorderSize<int>, 3> kInsets{ { { 43, 0, 4, 0 }, { 8, 136, 8, 0 }, { 22, 0, 2, 0 } } };
+
+struct CardSpec {
+    const char* title;
+    juce::Colour accent;
+    std::vector<std::vector<ControlSpec>> rows;
+    Header header = Header::top;
+    // The essential view hides the card while this is false.
+    bool (*isUseful)(Routing routing) = nullptr;
+};
+
+// The essential view puts all controls of a card on one line.
+class Card final : public Cell {
 public:
-    struct Step {
-        juce::RangedAudioParameter& parameter;
-        const char* prompt;
-    };
-
-    LearnControl(const std::atomic<int>& value, const std::atomic<uint32_t>& count, std::initializer_list<Step> steps,
-                 const juce::String& title, const juce::String& tooltip)
-        : value_(value), count_(count) {
-        std::ranges::for_each(steps, [this](const Step& step) {
-            targets_.push_back({ std::make_unique<juce::ParameterAttachment>(step.parameter, nullptr), step.prompt });
+    Card(OpenSmackerProcessor& processor, CardSpec spec)
+        : routing_(processor.routing()), spec_(std::move(spec)), inset_(kInsets[static_cast<size_t>(spec_.header)]) {
+        setComponentID(spec_.title);
+        std::ranges::for_each(spec_.rows, [&](const std::vector<ControlSpec>& row) {
+            rows_.emplace_back();
+            std::ranges::for_each(row, [&](const ControlSpec& control) { addToLastRow(makeControl(processor, control, spec_.accent)); });
         });
-        button_.setButtonText("Learn");
-        button_.setTitle(title);
-        button_.setTooltip(tooltip);
-        button_.setColour(juce::TextButton::buttonOnColourId, theme::kIce);
-        button_.setColour(juce::TextButton::textColourOnId, theme::kInk);
-        button_.onClick = [this] {
-            if (isTimerRunning()) {
-                stop();
-                return;
-            }
-            if (activeLearn_ != nullptr && activeLearn_ != this)
-                activeLearn_->stop();
-            activeLearn_ = this;
-            nextTarget_ = 0;
-            seenCount_ = count_.load();
-            ticksLeft_ = kTimeoutTicks;
-            button_.setToggleState(true, juce::dontSendNotification);
-            button_.setButtonText(targets_.front().prompt);
-            startTimerHz(kTicksPerSecond);
-        };
-        addAndMakeVisible(button_);
     }
 
-    ~LearnControl() override {
-        if (activeLearn_ == this)
-            activeLearn_ = nullptr;
+    void addToLastRow(std::unique_ptr<Cell> cell) {
+        addAndMakeVisible(*cell);
+        rows_.back().push_back(cell.get());
+        cells_.push_back(std::move(cell));
     }
 
-    void visibilityChanged() override {
-        if (!isVisible() && isTimerRunning())
-            stop();
+    void refresh() override {
+        setVisible(isAdvanced_ || spec_.isUseful == nullptr || spec_.isUseful(routing_));
+        std::ranges::for_each(cells_, [](const auto& cell) { cell->refresh(); });
+    }
+
+    void setAdvanced(bool isAdvanced) override {
+        isAdvanced_ = isAdvanced;
+        std::ranges::for_each(cells_, [isAdvanced](const auto& cell) { cell->setAdvanced(isAdvanced); });
+        std::vector<Cell*> line;
+        std::ranges::for_each(rows_, [&line](const auto& row) { std::ranges::copy(row, std::back_inserter(line)); });
+        lines_ = { line };
+        if (isAdvanced || spec_.header == Header::small) lines_ = rows_;
+        resized();
+    }
+
+    [[nodiscard]] Width width() const override {
+        if (spec_.header == Header::small) return { 192, 0.0f };
+        const auto addShare = [](float sum, const Cell* cell) { return sum + static_cast<float>(cell->isVisible()) * cell->width().share; };
+        const float share = std::accumulate(lines_.begin(), lines_.end(), 0.0f, [&addShare](float widest, const auto& line) {
+            return std::max(widest, std::accumulate(line.begin(), line.end(), 0.0f, addShare));
+        });
+        return { 2 * kPadding + inset_.getLeft(), share };
+    }
+
+    void paint(juce::Graphics& g) override {
+        g.setColour(theme::kSteel);
+        g.fillRoundedRectangle(getLocalBounds().toFloat(), theme::kCardCorner);
+        g.setColour(theme::kText);
+        if (spec_.header == Header::small) {
+            g.setFont(juce::FontOptions(kLabelFont, juce::Font::bold));
+            g.drawText(spec_.title, 10, 4, getWidth() - 20, 18, juce::Justification::centredLeft);
+            return;
+        }
+        g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+        g.drawText(spec_.title, 33, 5, getWidth() - 48, 38, juce::Justification::centredLeft);
+        g.setColour(spec_.accent);
+        g.fillEllipse(15.0f, 21.0f, 7.0f, 7.0f);
     }
 
     void resized() override {
-        button_.setBounds(getLocalBounds().withSizeKeepingCentre(std::min(160, getWidth() - 8), 40));
-    }
-
-    bool keyPressed(const juce::KeyPress& key) override {
-        if (key != juce::KeyPress::escapeKey || !isTimerRunning())
-            return false;
-        stop();
-        return true;
-    }
-
-    void timerCallback() override {
-        for (const juce::Component* c = this; c != nullptr && c->getParentComponent() != nullptr; c = c->getParentComponent()) {
-            if (!c->isVisible()) {
-                stop();
-                return;
-            }
-        }
-        const auto count = count_.load();
-        if (count == seenCount_) {
-            if (--ticksLeft_ <= 0)
-                stop();
-            return;
-        }
-        seenCount_ = count;
-        ticksLeft_ = kTimeoutTicks;
-        targets_[nextTarget_].attachment->setValueAsCompleteGesture(static_cast<float>(value_.load()));
-        if (++nextTarget_ == targets_.size()) {
-            stop();
-            return;
-        }
-        button_.setButtonText(targets_[nextTarget_].prompt);
+        if (lines_.empty()) return;
+        auto area = inset_.subtractedFrom(getLocalBounds()).reduced(kPadding, 0);
+        const int count = static_cast<int>(lines_.size());
+        const int gaps = kControlGap * (count - 1);
+        const int height = std::min(kMaxLineHeight, (area.getHeight() - gaps) / count);
+        area = area.withSizeKeepingCentre(area.getWidth(), count * height + gaps);
+        std::ranges::for_each(lines_, [&](const auto& line) {
+            layoutRow(area.removeFromTop(height), line, kControlGap);
+            area.removeFromTop(kControlGap);
+        });
     }
 
 private:
-    struct Target {
-        std::unique_ptr<juce::ParameterAttachment> attachment;
-        const char* prompt;
-    };
-    static constexpr int kTicksPerSecond = 20;
-    static constexpr int kTimeoutTicks = 10 * kTicksPerSecond;
+    static constexpr int kPadding = 8;
+    // Keeps a title next to its dial in a high window.
+    static constexpr int kMaxLineHeight = 123;
 
-    void stop() {
-        stopTimer();
-        if (activeLearn_ == this)
-            activeLearn_ = nullptr;
-        button_.setToggleState(false, juce::dontSendNotification);
-        button_.setButtonText("Learn");
+    void visibilityChanged() override {
+        if (auto* page = getParentComponent()) page->resized();
     }
 
-    inline static LearnControl* activeLearn_ = nullptr;
-
-    const std::atomic<int>& value_;
-    const std::atomic<uint32_t>& count_;
-    std::vector<Target> targets_;
-    juce::TextButton button_;
-    uint32_t seenCount_ = 0;
-    size_t nextTarget_ = 0;
-    int ticksLeft_ = 0;
+    const ParameterRouting& routing_;
+    CardSpec spec_;
+    juce::BorderSize<int> inset_;
+    bool isAdvanced_ = false;
+    std::vector<std::unique_ptr<Cell>> cells_;
+    std::vector<std::vector<Cell*>> rows_;
+    // The rows of the current view.
+    std::vector<std::vector<Cell*>> lines_;
 };
+
+using core::kSilentLevel;
+
+const Rule kNotFrozen{ [](Routing r) { return r.displayValue(params::kFreeze) < 0.5f; }, "Turn off Freeze to use this." };
+// Grace strokes and swells are one-shots even with Hold on.
+const Rule kOneShot{ [](Routing r) {
+    return r.displayValue(params::kAmpEnabled) < 0.5f || r.displayValue(params::kFlamStrokes) > 1.0f
+        || r.displayValue(params::kReverseEnabled) > 0.5f || r.displayValue(params::kReverseMode) > 0.5f;
+}, "Turn off Hold MIDI notes to use this." };
+const Rule kHeld{ [](Routing r) { return r.displayValue(params::kAmpEnabled) > 0.5f; }, "Turn on Hold MIDI notes to use this." };
+const Rule kHasDive{ [](Routing r) { return r.displayValue(params::kSweepOctaves) > kSilentLevel; }, "Raise Dive range above 0 oct to use this." };
+const Rule kHasSnap{ [](Routing r) { return r.displayValue(params::kSnapOctaves) > kSilentLevel; }, "Raise Snap range above 0 oct to use this." };
+const Rule kHasBody{ [](Routing r) { return r.displayValue(params::kBodyLevel) > kSilentLevel; }, "Raise the Body level above 0% to use this." };
+const Rule kHasWires{ [](Routing r) { return r.displayValue(params::kWireLevel) > kSilentLevel; }, "Raise the Wires level above 0% to use this." };
+const Rule kHasTransient{ [](Routing r) { return r.displayValue(params::kClickLevel) > kSilentLevel; }, "Raise the Transient level above 0% to use this." };
+const Rule kHasLimiter{ [](Routing r) { return r.displayValue(params::kLimiterEnabled) > 0.5f; }, "Turn on Limiter to use this." };
+const Rule kHasFlam{ [](Routing r) { return r.displayValue(params::kFlamStrokes) > 1.0f; }, "Raise Strokes above 1 to use this." };
+const Rule kHasRoll{ [](Routing r) { return r.displayValue(params::kRollEnabled) > 0.5f; }, "Turn on Roll to use this." };
+const Rule kHasSoftHits{ [](Routing r) { return r.displayValue(params::kRollAccentEvery) > 1.0f; }, "Raise Accent every above 1 to use this." };
+const Rule kPicksMode{ [](Routing r) { return r.displayValue(params::kReverseEnabled) < 0.5f; }, "Turn off Reverse MIDI to pick a mode." };
+const Rule kHasReverse{ [](Routing r) { return r.displayValue(params::kReverseEnabled) > 0.5f || r.displayValue(params::kReverseMode) > 0.5f; },
+                        "Turn on Reverse MIDI or pick a sync mode to use this." };
+const Rule kHasDrive{ [](Routing r) { return r.displayValue(params::kDistDrive) > kSilentLevel; }, "Raise Drive above 0% to use this." };
+const Rule kHasDriveMix{ [](Routing r) { return r.displayValue(params::kDistMix) > kSilentLevel; }, "Raise Mix above 0% to use this." };
+const Rule kHasCompressor{ [](Routing r) { return r.displayValue(params::kCompMix) > kSilentLevel; }, "Raise Mix above 0% to use this." };
+const Rule kHasReverb{ [](Routing r) { return r.displayValue(params::kReverbMix) > kSilentLevel; }, "Raise Mix above 0% to use this." };
+
 } // namespace
 
-SmackerStagePanel::SmackerStagePanel(OpenSmackerProcessor& processor)
-    : processor_(processor), freeze_(*processor.parameters.getParameter(params::kLockIn), nullptr) {
-    unfreeze_.setTitle("Unfreeze hit");
-    unfreeze_.setTooltip("Turn off Freeze hit so the synth plays live again.");
-    unfreeze_.onClick = [this] {
-        processor_.midiCc.clearOverrideFor(params::kLockIn);
-        freeze_.setValueAsCompleteGesture(0.0f);
-    };
-    unfreeze_.onPopupMenu = [this](const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, unfreeze_, params::kLockIn, event.getScreenPosition());
-    };
-    addChildComponent(unfreeze_);
-    startTimerHz(12);
+void Page::addToLastRow(std::unique_ptr<Cell> cell) {
+    addAndMakeVisible(*cell);
+    cell->setAdvanced(isAdvanced_);
+    rows_.back().cells.push_back(cell.get());
+    cells_.push_back(std::move(cell));
 }
 
-void SmackerStagePanel::timerCallback() {
-    unfreeze_.setVisible(processor_.frozenHitPlays());
-    if (isShowing()) repaint();
+void Page::refresh() {
+    std::ranges::for_each(cells_, [](const auto& cell) { cell->refresh(); });
 }
 
-void SmackerStagePanel::resized() {
-    unfreeze_.setBounds(getLocalBounds().removeFromRight(136).reduced(16, 0).withTrimmedTop(36).withHeight(36));
-}
-
-void SmackerStagePanel::mouseDown(const juce::MouseEvent& event) {
-    if ((event.mods.isPopupMenu() || event.mods.isAltDown()) && event.x < kStageVoiceWidth)
-        showParameterLockMenu(processor_, *this, params::kVoiceMode, event.getScreenPosition());
-}
-
-void SmackerStagePanel::updateWaveform(const core::SmackSynthSettings& settings) {
-    // A frozen hit changes only with the voice. The live hit changes with any setting.
-    const bool frozen = processor_.frozenHitPlays();
-    const bool sameVoice = lastSettings_ && lastSettings_->voiceMode == settings.voiceMode;
-    const bool sameSettings = lastSettings_ == settings;
-    if (frozen == showsFrozenHit_ && (frozen ? sameVoice : sameSettings)) return;
-    std::vector<float> left, right;
-    double rate = 24000.0;
-    if (frozen && !processor_.copyFrozenHit(settings.voiceMode, left, right, rate)) return;
-    if (!frozen) {
-        auto dry = settings;
-        dry.fullAdsrEnabled = false;
-        dry.reverbMix = 0;
-        core::SmackSynth synth;
-        synth.prepare(rate);
-        (void) synth.renderPrefix(left, right, dry, static_cast<int>(rate) / 2);
-    }
-    showsFrozenHit_ = frozen;
-    lastSettings_ = settings;
-    previewMs_ = juce::roundToInt(1000.0 * static_cast<double>(left.size()) / rate);
-    waveform_.fill(0);
-    for (size_t i = 0; i < left.size(); ++i) {
-        auto& peak = waveform_[i * waveform_.size() / left.size()];
-        peak = std::max({ peak, std::abs(left[i]), std::abs(right[i]) });
-    }
-}
-
-void SmackerStagePanel::paint(juce::Graphics& g) {
-    const auto settings = processor_.currentSettings(&processor_.midiCc).synth;
-    updateWaveform(settings);
-    auto area = getLocalBounds();
-    g.setColour(theme::kKnobBody);
-    g.fillRoundedRectangle(area.toFloat(), 8);
-    auto name = area.removeFromLeft(kStageVoiceWidth).reduced(16, 6);
-    const auto* voice = processor_.parameters.getParameter(params::kVoiceMode);
-    const auto voiceName = voice->getText(voice->convertTo0to1(static_cast<float>(settings.voiceMode)), 32);
-    g.setColour(theme::kText);
-    g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
-    g.drawText(voiceName, name.removeFromTop(28), juce::Justification::centredLeft);
-    const bool ultraCompact = getHeight() < 110;
-    auto plot = area.reduced(16, ultraCompact ? 6 : 11);
-    if (showsFrozenHit_) {
-        auto badge = plot.removeFromRight(104);
-        g.setColour(theme::kApricot);
-        g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        g.drawText("Hit frozen", badge.removeFromTop(22), juce::Justification::centred);
-        plot.removeFromRight(8);
-    }
-    g.setColour(theme::kText);
-    g.setFont(juce::FontOptions(ultraCompact ? 14.5f : 17.0f, juce::Font::bold));
-    g.drawText(showsFrozenHit_ ? "Frozen hit" : "Dry one-shot waveform", plot.removeFromTop(ultraCompact ? 18 : 23), juce::Justification::centredLeft);
-    auto axis = plot.removeFromBottom(ultraCompact ? 16 : 21);
-    g.setColour(theme::kCaption);
-    g.setFont(juce::FontOptions(14.0f));
-    g.drawText("0 ms", axis, juce::Justification::bottomLeft);
-    g.drawText(juce::String(previewMs_) + " ms", axis, juce::Justification::bottomRight);
-    const auto bounds = plot.toFloat().reduced(1, 2);
-    const float middle = bounds.getCentreY();
-    for (int i = 0; i <= 8; ++i) {
-        const auto x = bounds.getX() + bounds.getWidth() * static_cast<float>(i) / 8;
-        g.setColour(theme::kPanelEdge);
-        g.drawVerticalLine(juce::roundToInt(x), bounds.getY(), bounds.getBottom());
-    }
-    const float scale = bounds.getHeight() * 0.46f / std::max(0.05f, *std::max_element(waveform_.begin(), waveform_.end()));
-    juce::Path wave;
-    wave.startNewSubPath(bounds.getX(), middle);
-    for (size_t i = 0; i < waveform_.size(); ++i)
-        wave.lineTo(bounds.getX() + bounds.getWidth() * float(i) / float(waveform_.size() - 1), middle - waveform_[i] * scale);
-    for (size_t i = waveform_.size(); i-- > 0;)
-        wave.lineTo(bounds.getX() + bounds.getWidth() * float(i) / float(waveform_.size() - 1), middle + waveform_[i] * scale);
-    wave.closeSubPath();
-    g.setColour(theme::kApricot);
-    g.fillPath(wave);
-    g.drawHorizontalLine(juce::roundToInt(middle), bounds.getX(), bounds.getRight());
-}
-
-juce::String inactiveReason(const juce::AudioProcessorValueTreeState& state, const juce::String& id, bool frozenHitPlays) {
-    using namespace params;
-    const auto isOn = [&state](const char* flag) { return state.getRawParameterValue(flag)->load() > 0.5f; };
-    const auto isOneOf = [&id](std::initializer_list<const char*> ids) {
-        return std::ranges::any_of(ids, [&id](const char* candidate) { return id == candidate; });
-    };
-    if (frozenHitPlays) {
-        // The frozen hit replaces each setting a preset makes, except the ones playback applies.
-        const auto& presetValues = presets::factoryPresets().front().values;
-        const bool presetSets = std::ranges::any_of(presetValues, [&id](const auto& value) { return value.first == id; });
-        const bool appliedOnPlayback = isOneOf({ kVoiceMode, kAmpEnabled, kLockIn, kReverseMode, kReverseMix, kOutputGain });
-        const bool midiModulation = isOneOf({ kMidiMode, kBodyVelocityDepth, kWireVelocityDepth, kTransientVelocityDepth,
-                                              kBodyAftertouchDepth, kWireAftertouchDepth, kTransientAftertouchDepth,
-                                              kMidiCcBody, kMidiCcWire, kMidiCcTransient });
-        if (midiModulation || (presetSets && !appliedOnPlayback))
-            return "Freeze hit is on, so the frozen hit plays. Turn it off to hear this control.";
-    }
-    if (id == kLockIn && isOn(kAmpEnabled))
-        return "Hold notes play the live voice. Choose One-shot under MIDI gate to use it.";
-    if (isOneOf({ kPreSpread, kPreDecay, kPreJitter, kFlamSpread, kPreLevel }) && state.getRawParameterValue(kPreBursts)->load() < 1.5f)
-        return "Set Hits to 2 or more to use it.";
-    if (isOneOf({ kRollSubdivision, kRollProbability, kRollVelocity, kRollAccentVelocity, kRollAccentEvery, kRollNote })
-        && !isOn(kRollEnabled))
-        return "Turn on Roll to use it.";
-    if (isOneOf({ kLimiterCeiling, kLimiterRelease }) && !isOn(kLimiterEnabled))
-        return "Turn on Limiter to use it.";
-    if (id == kReverseMix && state.getRawParameterValue(kReverseMode)->load() < 0.5f)
-        return "Choose a Reverse sync mode to use it.";
-    if (isOneOf({ kReverbGate, kReverbSize, kReverbDecay, kReverbDamp }) && state.getRawParameterValue(kReverbMix)->load() <= 0.001f)
-        return "Raise Room mix above 0% to use it.";
-    if (isOneOf({ kDistType, kDistDrive, kDistTone }) && state.getRawParameterValue(kDistMix)->load() <= 0.001f)
-        return "Raise Mix above 0% to use it.";
-    if (isOneOf({ kCompThresh, kCompRatio, kCompAttack, kCompRelease, kCompMakeup }) && state.getRawParameterValue(kCompMix)->load() <= 0.001f)
-        return "Raise Comp mix above 0% to use it.";
-    return {};
-}
-
-PeakMeter::PeakMeter(std::atomic<float>& peak, const std::atomic<float>& ceilingDb,
-                     const std::atomic<float>* limiterEnabled, const std::atomic<float>* outputGainDb)
-    : peak_(peak), ceilingDb_(ceilingDb), limiterEnabled_(limiterEnabled), outputGainDb_(outputGainDb) {
-    setTitle("Peak meter");
-    setTooltip("Output peak in dBFS. The line holds the highest peak for 1 s. The top light stays on after a peak above 0 dBFS; click to clear it.");
-    shownCeiling_ = limiterEnabled_ == nullptr || limiterEnabled_->load() > 0.5f;
-    shownCeilingDb_ = ceilingDb_.load() + (outputGainDb_ != nullptr ? outputGainDb_->load() : 0.0f);
-    startTimerHz(30);
-}
-
-void PeakMeter::timerCallback() {
-    const float peak = peak_.exchange(0.0f);
-    const float peakDb = juce::Decibels::gainToDecibels(peak, kFloorDb);
-    const float levelDb = std::max({ peakDb, levelDb_ - 1.0f, kFloorDb });
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    const bool newHold = peakDb >= holdDb_ || now - holdStartMs_ > 1000.0;
-    if (newHold)
-        holdStartMs_ = now;
-    const float holdDb = newHold ? peakDb : holdDb_;
-    const bool clipped = clipped_ || peak > 1.0f;
-    const bool showCeiling = limiterEnabled_ == nullptr || limiterEnabled_->load() > 0.5f;
-    const float ceilingDb = ceilingDb_.load() + (outputGainDb_ != nullptr ? outputGainDb_->load() : 0.0f);
-    if (juce::exactlyEqual(levelDb, levelDb_) && juce::exactlyEqual(holdDb, holdDb_) && clipped == clipped_
-        && showCeiling == shownCeiling_ && (!showCeiling || juce::exactlyEqual(ceilingDb, shownCeilingDb_)))
-        return;
-    if (clipped != clipped_)
-        setMouseCursor(clipped ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-    levelDb_ = levelDb;
-    holdDb_ = holdDb;
-    clipped_ = clipped;
-    shownCeiling_ = showCeiling;
-    shownCeilingDb_ = ceilingDb;
-    repaint();
-}
-
-void PeakMeter::mouseDown(const juce::MouseEvent&) {
-    clipped_ = false;
-    setMouseCursor(juce::MouseCursor::NormalCursor);
-    repaint();
-}
-
-void PeakMeter::paint(juce::Graphics& g) {
-    auto area = getLocalBounds();
-    g.setColour(theme::kCaption);
-    g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    g.drawText("Peak", area.removeFromTop(18), juce::Justification::centred);
-    area = area.reduced(2, 3);
-    const int barW = std::min(18, std::max(12, area.getWidth() - 32));
-    auto barCol = area.withWidth(barW).withX(area.getX() + std::max(0, (area.getWidth() - barW - 30) / 2));
-    const auto clipLight = barCol.removeFromTop(8).toFloat();
-    barCol.removeFromTop(3);
-    const auto bar = barCol.toFloat();
-    const auto yFor = [&bar](float db) { return juce::jmap(juce::jlimit(kFloorDb, 6.0f, db), kFloorDb, 6.0f, bar.getBottom(), bar.getY()); };
-    g.setColour(clipped_ ? theme::kApricot : theme::kPanelEdge);
-    g.fillRoundedRectangle(clipLight, 2.0f);
-    g.setColour(theme::kInk);
-    g.fillRoundedRectangle(bar, 2.0f);
-    g.setColour(theme::kLilac);
-    g.fillRect(bar.withTop(yFor(levelDb_)));
-    g.setColour(theme::kText);
-    g.fillRect(bar.getX(), yFor(holdDb_) - 1.0f, bar.getWidth(), 2.0f);
-    g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-    for (const float db : { 0.0f, -12.0f, -24.0f }) {
-        const float y = yFor(db);
-        g.setColour(theme::kTextDim.withAlpha(0.75f));
-        g.drawHorizontalLine(juce::roundToInt(y), bar.getRight() + 2.0f, bar.getRight() + 5.0f);
-        if (db != -12.0f) {
-            g.drawText(juce::String(static_cast<int>(db)),
-                       juce::roundToInt(bar.getRight()) + 8, juce::roundToInt(y) - 6,
-                       24, 12, juce::Justification::centredLeft, false);
-        }
-    }
-    if (shownCeiling_) {
-        g.setColour(theme::kApricot);
-        g.fillRect(bar.getX() - 3.0f, yFor(shownCeilingDb_) - 0.5f, bar.getWidth() + 6.0f, 1.0f);
-    }
-}
-
-ParameterCard::ParameterCard(OpenSmackerProcessor& processor, juce::String title,
-                             presets::Section, juce::Colour accent, bool)
-    : processor_(processor), title_(std::move(title)), accent_(accent),
-      midiCcControls_(processor.parameters, processor.midiCc) {
-    startTimerHz(10);
-}
-
-void ParameterCard::timerCallback() {
-    if (!isShowing())
-        return;
-    dimInactiveControls();
-}
-
-void ParameterCard::visibilityChanged() {
-    if (isVisible())
-        dimInactiveControls();
-}
-
-void ParameterCard::dimInactiveControls() {
-    const bool frozenHitPlays = processor_.frozenHitPlays();
-    std::ranges::for_each(activity_, [this, frozenHitPlays](Activity& activity) {
-        if (auto* knob = dynamic_cast<Knob*>(activity.control))
-            refreshMidiCcControl(knob->slider(), activity.id, processor_.parameters, processor_.midiCc);
-        if (auto* choice = dynamic_cast<Choice*>(activity.control))
-            refreshMidiCcControl(choice->box(), activity.id, processor_.parameters, processor_.midiCc);
-        if (auto* toggle = dynamic_cast<Toggle*>(activity.control))
-            refreshMidiCcControl(toggle->button(), activity.id, processor_.parameters, processor_.midiCc);
-        if (auto* eq = dynamic_cast<DualEqKnob*>(activity.control))
-            eq->refreshMidiCc(processor_.midiCc);
-        const auto reason = inactiveReason(processor_.parameters, activity.id, frozenHitPlays);
-        if (reason == activity.reason)
-            return;
-        activity.reason = reason;
-        activity.control->setAlpha(reason.isEmpty() ? 1.0f : theme::kInactiveOpacity);
-        setTooltipDeep(*activity.control, (activity.tip + " " + reason).trim());
-    });
-}
-
-void ParameterCard::addParameter(const juce::String& id, const juce::String& title, const juce::String& tip) {
-    std::unique_ptr<juce::Component> component;
-    auto& state = processor_.parameters;
-    auto popup = [this, id](const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, *this, id, event.getScreenPosition());
-    };
-    if (auto* parameter = state.getParameter(id); dynamic_cast<juce::AudioParameterChoice*>(parameter) != nullptr || id == params::kAmpEnabled) {
-        auto choice = std::make_unique<Choice>(state, id, title, accent_);
-        choice->setOnPopupMenu(popup);
-        midiCcControls_.bind(choice->box(), id, false);
-        component = std::move(choice);
-    } else if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) {
-        auto toggle = std::make_unique<Toggle>(state, id, title, accent_);
-        toggle->setOnPopupMenu(popup);
-        midiCcControls_.bind(toggle->button(), id, false);
-        component = std::move(toggle);
-    } else {
-        const auto* integer = dynamic_cast<juce::AudioParameterInt*>(parameter);
-        auto knob = std::make_unique<Knob>(state, id, title, accent_, integer != nullptr && integer->getRange().getLength() <= 16);
-        knob->setOnPopupMenu(popup);
-        midiCcControls_.bind(knob->slider(), id, false);
-        component = std::move(knob);
-    }
-    setTooltipDeep(*component, tip);
-    addAndMakeVisible(*component);
-    controls_.push_back(std::move(component));
-    activity_.push_back({ controls_.back().get(), id, tip, {} });
-}
-
-void ParameterCard::addParameters(std::initializer_list<ControlSpec> specs) {
-    std::ranges::for_each(specs, [this](const ControlSpec& spec) { addParameter(spec.id, spec.label, spec.tip); });
-}
-
-void ParameterCard::addDualEq(const juce::String& freqId, const juce::String& dbId,
-                              const juce::String& title, juce::Colour freqAccent, const juce::String& tip) {
-    auto knob = std::make_unique<DualEqKnob>(processor_.parameters, freqId, dbId, title, accent_, freqAccent);
-    knob->setOnPopupMenu([this](const juce::String& paramId, const juce::MouseEvent& event) {
-        showParameterLockMenu(processor_, *this, paramId, event.getScreenPosition());
-    });
-    midiCcControls_.bind(knob->slider(), dbId, false);
-    setTooltipDeep(*knob, tip);
-    addAndMakeVisible(*knob);
-    controls_.push_back(std::move(knob));
-    activity_.push_back({ controls_.back().get(), dbId, tip, {} });
-}
-
-void ParameterCard::addControl(std::unique_ptr<juce::Component> control, const juce::String& id, const juce::String& tip) {
-    addAndMakeVisible(*control);
-    if (id.isNotEmpty())
-        activity_.push_back({ control.get(), id, tip, {} });
-    controls_.push_back(std::move(control));
-}
-
-void ParameterCard::setRows(std::vector<int> basic, std::vector<int> advanced) {
-    basicRows_ = std::move(basic);
-    advancedRows_ = advanced.empty() ? basicRows_ : std::move(advanced);
-}
-
-void ParameterCard::setWeights(std::vector<float> weights) {
-    weights_ = std::move(weights);
-}
-
-void ParameterCard::setAdvancedMode(bool advanced) {
-    advancedMode_ = advanced;
+void Page::setAdvanced(bool isAdvanced) {
+    isAdvanced_ = isAdvanced;
+    std::ranges::for_each(cells_, [isAdvanced](const auto& cell) { cell->setAdvanced(isAdvanced); });
+    refresh();
     resized();
 }
 
-void ParameterCard::paint(juce::Graphics& g) {
-    g.setColour(theme::kPanel);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 7.0f);
-    auto heading = getLocalBounds().removeFromTop(42).reduced(12, 2);
-    g.setColour(accent_);
-    g.fillRoundedRectangle(juce::Rectangle<float>(static_cast<float>(heading.getX()), static_cast<float>(heading.getY()) + 2.0f, 3.0f,
-        static_cast<float>(heading.getHeight() - 4)), 1.5f);
-    g.setColour(theme::kText);
-    g.setFont(juce::FontOptions(17.5f, juce::Font::bold));
-    g.drawText(title_, heading.withTrimmedLeft(10).withTrimmedRight(8), juce::Justification::centredLeft, true);
-}
-
-void ParameterCard::resized() {
+void Page::resized() {
+    const auto own = [](int sum, const Row& row) { return sum + row.height; };
+    const int gaps = kCardGap * (static_cast<int>(rows_.size()) - 1);
+    const int left = getHeight() - gaps - std::accumulate(rows_.begin(), rows_.end(), 0, own);
+    const auto sharing = static_cast<int>(std::ranges::count(rows_, 0, &Row::height));
+    const int shared = left / std::max(1, sharing);
     auto area = getLocalBounds();
-    area.removeFromTop(42);
-    area = area.reduced(8, 4);
-    const int gap = 4;
-    size_t controlIndex = 0;
-    const auto& rows = advancedMode_ ? advancedRows_ : basicRows_;
-    if (rows.empty()) return;
-    if (rows.size() == 1 && weights_.size() == controls_.size() && !weights_.empty()) {
-        const float total = std::accumulate(weights_.begin(), weights_.end(), 0.0f);
-        const int available = std::max(0, area.getWidth() - gap * static_cast<int>(controls_.size() - 1));
-        int x = area.getX();
-        std::ranges::for_each(std::views::iota(size_t{0}, controls_.size()), [&](size_t i) {
-            const int w = juce::roundToInt(static_cast<float>(available) * (weights_[i] / total));
-            controls_[i]->setVisible(true);
-            controls_[i]->setBounds(x, area.getY(), w, area.getHeight());
-            x += w + gap;
-        });
-        return;
-    }
-
-    const int rowCount = static_cast<int>(rows.size());
-    std::vector<int> rowHeights(static_cast<size_t>(rowCount), 120);
-    std::vector<bool> rowIsCompact(static_cast<size_t>(rowCount), false);
-    size_t probe = 0;
-    for (int r = 0; r < rowCount; ++r) {
-        const int columns = std::max(1, rows[static_cast<size_t>(r)]);
-        bool hasRotary = false;
-        bool hasCompact = false;
-        bool allLearn = true;
-        for (int c = 0; c < columns && probe < controls_.size(); ++c, ++probe) {
-            auto* ctrl = controls_[probe].get();
-            if (dynamic_cast<LearnControl*>(ctrl) == nullptr)
-                allLearn = false;
-            if (auto* knob = dynamic_cast<Knob*>(ctrl); knob != nullptr && knob->slider().isRotary()) {
-                hasRotary = true;
-            } else {
-                hasCompact = true;
-            }
-        }
-        if (allLearn) {
-            rowHeights[static_cast<size_t>(r)] = 46;
-            rowIsCompact[static_cast<size_t>(r)] = true;
-        } else if (!hasRotary && hasCompact) {
-            rowHeights[static_cast<size_t>(r)] = 66;
-            rowIsCompact[static_cast<size_t>(r)] = true;
-        }
-    }
-
-    const int availableHeight = area.getHeight() - gap * (rowCount - 1);
-    const int preferredTotal = std::accumulate(rowHeights.begin(), rowHeights.end(), 0);
-    if (preferredTotal > availableHeight && availableHeight > 0) {
-        int compactTotal = 0;
-        int flexTotal = 0;
-        for (int r = 0; r < rowCount; ++r) {
-            if (rowIsCompact[static_cast<size_t>(r)])
-                compactTotal += rowHeights[static_cast<size_t>(r)];
-            else
-                flexTotal += rowHeights[static_cast<size_t>(r)];
-        }
-        if (flexTotal > 0 && compactTotal < availableHeight) {
-            const int remaining = availableHeight - compactTotal;
-            for (int r = 0; r < rowCount; ++r) {
-                if (!rowIsCompact[static_cast<size_t>(r)])
-                    rowHeights[static_cast<size_t>(r)] = std::max(1, remaining * rowHeights[static_cast<size_t>(r)] / flexTotal);
-            }
-        } else {
-            for (int r = 0; r < rowCount; ++r)
-                rowHeights[static_cast<size_t>(r)] = std::max(1, availableHeight / rowCount);
-        }
-    }
-
-    const int extra = std::max(0, availableHeight - std::accumulate(rowHeights.begin(), rowHeights.end(), 0));
-    const int rowGap = rowCount > 1 ? gap + std::min(44, extra / (rowCount + 1)) : gap;
-    const int usedHeight = std::accumulate(rowHeights.begin(), rowHeights.end(), 0) + rowGap * (rowCount - 1);
-    int y = area.getY() + std::max(0, (area.getHeight() - usedHeight) / 2);
-
-    for (int row = 0; row < rowCount; ++row) {
-        const int columns = std::max(1, rows[static_cast<size_t>(row)]);
-        const int cellWidth = std::max(1, (area.getWidth() - gap * (columns - 1)) / columns);
-        const int rowHeight = rowHeights[static_cast<size_t>(row)];
-        for (int column = 0; column < columns && controlIndex < controls_.size(); ++column, ++controlIndex) {
-            controls_[controlIndex]->setVisible(true);
-            controls_[controlIndex]->setBounds(area.getX() + column * (cellWidth + gap), y, cellWidth, rowHeight);
-        }
-        y += rowHeight + rowGap;
-    }
-    for (; controlIndex < controls_.size(); ++controlIndex)
-        controls_[controlIndex]->setVisible(false);
+    std::ranges::for_each(rows_, [&](const Row& row) {
+        layoutRow(area.removeFromTop(row.height > 0 ? row.height : shared), row.cells, kCardGap);
+        area.removeFromTop(kCardGap);
+    });
 }
 
-SmackSynthPanel::SmackSynthPanel(OpenSmackerProcessor& processor)
-    : voiceCard_(processor, "Body & tuning", presets::Section::VoiceTuning, theme::kApricot),
-      detailCard_(processor, "Body detail", presets::Section::BodyDetail, theme::kApricot),
-      transientCard_(processor, "Transient strike", presets::Section::Transient, theme::kIce),
-      envelopeCard_(processor, "Amplitude envelope", presets::Section::Envelope, theme::kLilac),
-      outputCard_(processor, "Output", presets::Section::Output, theme::kLilac),
-      preStrikeCard_(processor, "Flam", presets::Section::PreStrike, theme::kApricot),
-      wiresCard_(processor, "Wires & air", presets::Section::WiresAir, theme::kIce) {
-    using namespace opensmacker::params;
-    voiceCard_.addParameters({
-        { kToneDecay, "Body decay", "How long the drum body rings." },
-        { kTonePitchEnv, "Pitch sweep", "Pitch offset at the start of the hit, in semitones. The pitch glides back to the preset pitch." },
-        { kToneLevel, "Body level", "Volume of the drum body." },
-        { kKeyTracking, "Key tracking", ::suite::eq::kKeyTrackingTip },
-    });
-    voiceCard_.setRows({ 4 });
-    detailCard_.addParameters({
-        { kToneQ, "Shell Q", "Width of the shell resonance. Higher values ring at a narrower pitch." },
-        { kTonePitchDecay, "Pitch decay", "Time the pitch sweep takes to reach the root." },
-        { kBodyHPF, "High-pass", "Removes body content below this frequency." },
-        { kBodyLPF, "Low-pass", "Removes body content above this frequency." },
-    });
-    detailCard_.setRows({ 2, 2 });
-    envelopeCard_.addParameters({
-        { kAmpEnabled, "MIDI gate", "One-shot plays the whole hit. Hold notes sustains until the matching note-off." },
-        { kAmpAttack, "Attack", "Fade-in time at the start of the hit." },
-        { kAmpDecay, "Decay", "Time to fall from the peak to the sustain level." },
-        { kAmpSustain, "Sustain", "Level the hit holds after the decay." },
-        { kAmpRelease, "Release", "Fade-out time at the end of the hit, or after note-off with Hold notes." },
-    });
-    envelopeCard_.setRows({ 5 });
+std::unique_ptr<Page> makeHitPage(OpenSmackerProcessor& processor) {
+    const auto card = [&processor](CardSpec spec) { return std::make_unique<Card>(processor, std::move(spec)); };
+    auto page = std::make_unique<Page>(544, 800);
 
-    transientCard_.addParameters({
-        { kClickType, "Strike type", "Strike sound: stick, mallet, rimshot or laser." },
-        { kClickLevel, "Level", "Volume of the strike." },
-        { kClickFreq, "Frequency", "Pitch of the strike click. Higher values sound brighter." },
-        { kTransientHPF, "High-pass", "Removes strike content below this frequency." },
-        { kTransientLPF, "Low-pass", "Removes strike content above this frequency." },
-    });
-    transientCard_.setRows({ 3 }, { 3, 2 });
+    page->addRow(108,
+        makeStage(processor, { params::kVoiceMode, "Drum", "Choose the drum. It sets the partials of the body.", { kNotFrozen } }),
+        card({ "MIDI playback", theme::kCyan, {
+            { { params::kAmpEnabled, "Hold MIDI notes", "Let a note ring until its key goes up, with the MIDI envelope.", { kNotFrozen } } },
+            { { params::kMonoMode, "Mono", "Let each hit stop the one before it." },
+              { params::kFreeze, "Freeze", "Keep this hit as it is and play it on every key." } } }, Header::small }));
 
-    preStrikeCard_.addParameters({
-        { kPreBursts, "Hits", "Number of strikes, counting the main hit. Set 2 or more for a flam or drag." },
-        { kPreSpread, "Spacing", "Time between the flam strikes." },
-        { kPreDecay, "Decay", "How fast each grace strike fades." },
-        { kPreJitter, "Humanize", "Random timing of the grace strikes." },
-        { kFlamSpread, "Stereo spread", "Pans the grace strikes left and right." },
-        { kPreLevel, "Level", "Volume of the grace strikes against the main hit." },
-    });
-    preStrikeCard_.setRows({ 3 }, { 3, 3 });
+    page->addRow(0,
+        card({ "Pitch dive", theme::kCyan, {
+            { { params::kRootNote, "Root", "The note that Audition and Roll play, and that Tracking counts from.", { kNotFrozen } },
+              { params::kKeyTracking, "Tracking", "How far the pitch follows the keys. 0% plays every key at Root.", { kNotFrozen } },
+              { params::kSweepOctaves, "Dive range", "How far above the note the hit starts.", { kNotFrozen } },
+              { params::kSweepMs, "Dive time", "Time until the pitch reaches the note.", { kNotFrozen, kHasDive } } },
+            { { params::kSweepShape, "Dive curve", "Higher values drop faster at the start.", { kNotFrozen, kHasDive }, kAdvanced },
+              { params::kSnapOctaves, "Snap range", "A second, faster dive on top, for a harder attack.", { kNotFrozen }, kAdvanced },
+              { params::kSnapMs, "Snap time", "Length of the fast dive.", { kNotFrozen, kHasSnap }, kAdvanced } } } }),
+        card({ "Body", theme::kMint, {
+            { { params::kBodyLevel, "Level", "Level of the drum head. At 0% it still moves loose snare wires." },
+              { params::kBodyRing, "Ring", "How long the overtones of the drum ring.", { kNotFrozen, kOneShot, kHasBody } } },
+            { { params::kBodyHighPass, "High pass", "Cut the body below this frequency.", { kHasBody }, kAdvanced },
+              { params::kBodyLowPass, "Low pass", "Cut the body above this frequency.", { kHasBody }, kAdvanced } } } }),
+        card({ "Wires", theme::kCyan, {
+            { { params::kWireType, "Source", "Choose what sizzles below the head.", { kNotFrozen, kHasWires } },
+              { params::kWireLevel, "Level", "Level of the wires." },
+              { params::kWireTension, "Tension", "Tighter wires sound higher and rattle less.", { kNotFrozen, kHasWires } },
+              { params::kWireWidth, "Width", "Spread the wires between left and right.", { kNotFrozen, kHasWires } } },
+            { { params::kWireAttack, "Attack", "Fade the wires in.", { kNotFrozen, kOneShot, kHasWires }, kAdvanced },
+              { params::kWireHold, "Hold", "Time before the wires start to fade.", { kNotFrozen, kOneShot, kHasWires }, kAdvanced },
+              { params::kWireHighPass, "High pass", "Cut the wires below this frequency.", { kHasWires }, kAdvanced },
+              { params::kWireLowPass, "Low pass", "Cut the wires above this frequency.", { kHasWires }, kAdvanced } } } }));
 
-    wiresCard_.addParameters({
-        { kNoiseType, "Texture", "Noise layer: snare wires, white sizzle, velvet air or a metallic ring." },
-        { kNoiseLevel, "Level", "Volume of the wire layer." },
-        { kNoiseDecay, "Decay", "How long the wires sound." },
-        { kWireTension, "Tension", "How tight the snare wires are. It changes the buzz of the wire layer." },
-        { kNoiseHPF, "High-pass", "Removes wire content below this frequency." },
-        { kNoiseLPF, "Low-pass", "Removes wire content above this frequency." },
-        { kNoiseAttack, "Attack", "Fade-in time of the wires." },
-        { kNoiseHold, "Hold", "Time the wires stay at full level before they decay." },
-        { kNoiseCurve, "Curve", "Shape of the wire decay. Below zero it drops faster, above zero it fades more evenly." },
-        { kNoiseStereoWidth, "Width", "Stereo width of the wires." },
-    });
-    wiresCard_.setRows({ 3, 3 }, { 3, 4, 3 });
+    page->addRow(0,
+        card({ "Transient", theme::kAmber, {
+            { { params::kClickType, "Source", "Choose what strikes the drum.", { kNotFrozen, kHasTransient } },
+              { params::kClickLevel, "Level", "Level of the strike." },
+              { params::kClickHz, "Tone", "Pitch of the strike.", { kNotFrozen, kHasTransient } },
+              { params::kClickMs, "Length", "Length of the strike.", { kNotFrozen, kHasTransient } },
+              { params::kClickPunch, "Punch", "Boost the first milliseconds of the whole hit.", { kNotFrozen } } },
+            { { params::kClickHighPass, "High pass", "Cut the strike below this frequency.", { kHasTransient }, kAdvanced },
+              { params::kClickLowPass, "Low pass", "Cut the strike above this frequency.", { kHasTransient }, kAdvanced } } } }),
+        card({ "Tail", theme::kMint, {
+            { { params::kBodyDecay, "Body decay", "Time until the drum head is silent.", { kNotFrozen, kOneShot } },
+              { params::kBodyShape, "Body curve", "Higher values fade faster at the start.", { kNotFrozen, kOneShot } } },
+            { { params::kWireDecay, "Wire decay", "Time until the wires are silent.", { kNotFrozen, kOneShot, kHasWires }, false, theme::kCyan },
+              { params::kWireShape, "Wire curve", "Higher values fade faster at the start.", { kNotFrozen, kOneShot, kHasWires }, false, theme::kCyan } } },
+            Header::top, [](Routing r) { return r.displayValue(params::kAmpEnabled) < 0.5f; } }),
+        card({ "MIDI envelope", theme::kCyan, {
+            { { params::kAmpAttack, "Attack", "Time from the key to full level.", { kNotFrozen, kHeld } },
+              { params::kAmpDecay, "Decay", "Time from full level to Sustain.", { kNotFrozen, kHeld } } },
+            { { params::kAmpSustain, "Sustain", "Level while the key is down.", { kNotFrozen, kHeld } },
+              { params::kAmpRelease, "Release", "Time to silence after the key goes up.", { kNotFrozen, kHeld } } } },
+            Header::top, [](Routing r) { return r.displayValue(params::kAmpEnabled) > 0.5f; } }));
 
-    addAndMakeVisible(voiceCard_);
-    addAndMakeVisible(envelopeCard_);
-    addAndMakeVisible(transientCard_);
-
-    outputCard_.addDualEq(kEqLowFreq, kEqLowDb, "Low EQ", theme::kApricot, ::suite::eq::kLowTip);
-    outputCard_.addDualEq(kEqMidFreq, kEqMidDb, "Mid EQ", theme::kApricot, ::suite::eq::kMidTip);
-    outputCard_.addDualEq(kEqHighFreq, kEqHighDb, "High EQ", theme::kApricot, ::suite::eq::kHighTip);
-    outputCard_.addParameters({
-        { kStereoWidth, "Stereo width", "Width of the output. 0% is mono." },
-        { kOutputGain, "Gain", "Output level after the limiter." },
-        { kLimiterEnabled, "Limiter", "Turns the brickwall limiter on or off." },
-        { kLimiterRelease, "Release", "How fast the limiter recovers after it reduces a peak." },
-        { kLimiterCeiling, "Ceiling", "Highest peak level the limiter lets through." },
-    });
-    outputCard_.addControl(std::make_unique<PeakMeter>(
-        processor.displayPeak,
-        *processor.parameters.getRawParameterValue(kLimiterCeiling),
-        processor.parameters.getRawParameterValue(kLimiterEnabled),
-        processor.parameters.getRawParameterValue(kOutputGain)));
-    outputCard_.setRows({ 9 });
-    outputCard_.setWeights({ 13.5f, 13.5f, 13.5f, 9.2f, 9.2f, 9.2f, 9.2f, 9.2f, 6.5f });
-    addAndMakeVisible(outputCard_);
-
-    addAndMakeVisible(detailCard_);
-    addAndMakeVisible(preStrikeCard_);
-    addAndMakeVisible(wiresCard_);
-    setPage(0);
+    auto output = card({ "Output", theme::kMint, {
+        { { .id = params::kEqLowDb, .title = "Low EQ", .tip = suite::eq::kLowTip, .noteId = params::kEqLowFreq },
+          { .id = params::kEqMidDb, .title = "Mid EQ", .tip = suite::eq::kMidTip, .noteId = params::kEqMidFreq },
+          { .id = params::kEqHighDb, .title = "High EQ", .tip = suite::eq::kHighTip, .noteId = params::kEqHighFreq },
+          { params::kStereoWidth, "Width", "0% is mono. Above 100% only the range above 250 Hz gets wider." },
+          { params::kOutput, "Output", "Level before the limiter." },
+          { params::kCeiling, "Ceiling", "The highest peak that leaves the plugin.", { kHasLimiter } },
+          { params::kLimiterEnabled, "Limiter", "Hold every peak below Ceiling." } } } });
+    output->addToLastRow(makePeakMeter(processor));
+    page->addRow(148, std::move(output));
+    return page;
 }
 
-void SmackSynthPanel::setPage(int page) {
-    page_ = juce::jlimit(0, 1, page);
-    voiceCard_.setVisible(page_ == 0);
-    envelopeCard_.setVisible(page_ == 0);
-    transientCard_.setVisible(page_ == 0);
-    outputCard_.setVisible(page_ == 0);
-    detailCard_.setVisible(page_ == 1 && advancedMode_);
-    preStrikeCard_.setVisible(page_ == 1);
-    wiresCard_.setVisible(page_ == 1);
-    resized();
+std::unique_ptr<Page> makePerformPage(OpenSmackerProcessor& processor) {
+    const auto card = [&processor](CardSpec spec) { return std::make_unique<Card>(processor, std::move(spec)); };
+    auto page = std::make_unique<Page>(528, 528);
+
+    page->addRow(0, card({ "Flam", theme::kAmber, {
+        { { params::kFlamStrokes, "Strokes", "Strokes for each note. The last one is the full hit." },
+          { params::kFlamSpacing, "Spacing", "Time between the strokes.", { kHasFlam } },
+          { params::kFlamLevel, "Level", "Level of the strokes before the full hit.", { kHasFlam } },
+          { params::kFlamDecay, "Decay", "Length of the strokes before the full hit.", { kHasFlam }, kAdvanced },
+          { params::kFlamHumanize, "Humanize", "Vary the time of each stroke.", { kHasFlam }, kAdvanced },
+          { params::kFlamWidth, "Width", "Move the strokes between left and right.", { kHasFlam }, kAdvanced } } }, Header::side }));
+
+    page->addRow(0, card({ "Roll", theme::kAmber, {
+        { { params::kRollEnabled, "Roll", "Play Root in time while the host runs." },
+          { params::kRollRate, "Rate", "Note length of each step.", { kHasRoll } },
+          { params::kRollVelocity, "Velocity", "Velocity of the hits between the accents.", { kHasRoll, kHasSoftHits } },
+          { params::kRollAccent, "Accent", "Velocity of the accents.", { kHasRoll } },
+          { params::kRollAccentEvery, "Accent every", "Steps from one accent to the next.", { kHasRoll }, kAdvanced },
+          { params::kRollProbability, "Probability", "Chance that a step plays.", { kHasRoll }, kAdvanced } } }, Header::side }));
+
+    page->addRow(0,
+        card({ "Velocity", theme::kMint, {
+            { { params::kBodyVelocity, "Body", "How much velocity changes the level of the body.", { kHasBody } },
+              { params::kWireVelocity, "Wire", "How much velocity changes the level of the wires.", { kHasWires }, false, theme::kCyan },
+              { params::kClickVelocity, "Transient", "How much velocity changes the level of the transient.", { kHasTransient }, false, theme::kAmber } } }, Header::side }),
+        card({ "Pressure", theme::kMint, {
+            { { params::kBodyPressure, "Body", "How much aftertouch raises the body.", { kHasBody } },
+              { params::kWirePressure, "Wire", "How much aftertouch raises the wires.", { kHasWires }, false, theme::kCyan },
+              { params::kClickPressure, "Transient", "How much aftertouch raises the transient.", { kHasTransient }, false, theme::kAmber } } }, Header::side }));
+
+    page->addRow(0,
+        card({ "Clock", theme::kMint, {
+            { { params::kClockSync, "Host sync", "Follow the tempo and beat of the host. Without a host, Tempo counts." },
+              { params::kTempoBpm, "Tempo", "Tempo while Host sync is off or there is no host." },
+              { params::kTimeSignature, "Time signature", "Bar length. With Host sync on, 4/4 takes the bar length of the host." } } }, Header::side }),
+        card({ "MIDI", theme::kMint, {
+            { { params::kMidiVolume, "Volume", "Scales the output together with CC 7." },
+              { params::kMidiExpression, "Expression", "Scales the output together with CC 11." },
+              { params::kMidiBrightness, "Brightness", "Lower values darken the output, together with CC 74." } } }, Header::side }));
+    return page;
 }
 
-void SmackSynthPanel::setAdvancedMode(bool advanced) {
-    advancedMode_ = advanced;
-    voiceCard_.setAdvancedMode(advanced);
-    transientCard_.setAdvancedMode(advanced);
-    outputCard_.setAdvancedMode(advanced);
-    preStrikeCard_.setAdvancedMode(advanced);
-    wiresCard_.setAdvancedMode(advanced);
-    setPage(page_);
-    repaint();
-}
+std::unique_ptr<Page> makeEffectsPage(OpenSmackerProcessor& processor) {
+    const auto card = [&processor](CardSpec spec) { return std::make_unique<Card>(processor, std::move(spec)); };
+    auto page = std::make_unique<Page>(528, 528);
 
-void SmackSynthPanel::resized() {
-    auto area = getLocalBounds();
-    const int gap = 5;
-    if (page_ == 0) {
-        outputCard_.setBounds(area.removeFromBottom(123));
-        area.removeFromBottom(gap);
-        envelopeCard_.setBounds(area.removeFromBottom(138));
-        area.removeFromBottom(gap);
-        voiceCard_.setBounds(area.removeFromLeft((area.getWidth() - 8) / 2));
-        area.removeFromLeft(8);
-        transientCard_.setBounds(area);
-        return;
-    }
-    if (advancedMode_) {
-        detailCard_.setBounds(area.removeFromLeft((area.getWidth() - 10) / 2));
-        area.removeFromLeft(10);
-    }
-    preStrikeCard_.setBounds(area.removeFromTop(area.getHeight() * (advancedMode_ ? 40 : 34) / 100));
-    area.removeFromTop(10);
-    wiresCard_.setBounds(area);
-}
+    page->addRow(0, card({ "Reverse", theme::kAmber, {
+        { { params::kReverseEnabled, "Reverse MIDI", "Turn every hit into a swell that ends on the next beat. CC 20 does the same." },
+          { params::kReverseMode, "Sync mode", "Choose where the swell ends.", { kPicksMode } },
+          { params::kReverseMix, "Mix", "Level of the swell against the plain hit.", { kHasReverse } } } }, Header::side }));
 
-EffectsPanel::EffectsPanel(OpenSmackerProcessor& processor)
-    : dynamicsCard_(processor, "Saturation & dynamics", presets::Section::SaturationDynamics, theme::kApricot),
-      spaceCard_(processor, "Space & freeze", presets::Section::Space, theme::kIce) {
-    using namespace opensmacker::params;
-    dynamicsCard_.addParameters({
-        { kDistType, "Saturation", "Saturation curve: tape, tube, hard clip or wavefold." },
-        { kDistDrive, "Drive", "How hard the saturation is driven." },
-        { kDistTone, "Tone", "Darker below zero, brighter above zero." },
-        { kDistMix, "Mix", "Blend of saturated and clean sound." },
-        { kCompThresh, "Threshold", "Level where compression starts." },
-        { kCompRatio, "Ratio", "How much the compressor reduces level above the threshold." },
-        { kCompAttack, "Comp attack", "How fast the compressor reacts to a hit." },
-        { kCompRelease, "Comp release", "How fast the compressor lets go." },
-        { kCompMakeup, "Makeup", "Gain added after compression." },
-        { kCompMix, "Comp mix", "Blend of compressed and dry sound." },
-    });
-    dynamicsCard_.setRows({ 2, 2 }, { 3, 3, 4 });
+    page->addRow(0, card({ "Drive", theme::kAmber, {
+        { { params::kDistType, "Type", "Choose the kind of distortion.", { kHasDriveMix, kHasDrive } },
+          { params::kDistDrive, "Drive", "How hard the hit is pushed.", { kHasDriveMix } },
+          { params::kDistTone, "Tone", "Darken or brighten the distortion.", { kHasDriveMix, kHasDrive }, kAdvanced },
+          { params::kDistMix, "Mix", "Level of the distortion against the clean hit." } } }, Header::side }));
 
-    spaceCard_.addParameters({
-        { kReverbMix, "Room mix", "Amount of gated room." },
-        { kReverbGate, "Gate time", "Time before the gate cuts the room tail." },
-        { kReverbSize, "Room size", "Size of the room." },
-        { kReverbDecay, "Room decay", "Length of the room tail." },
-        { kReverbDamp, "Damping", "Darkens the room tail." },
-        { kEchoMix, "Echo mix", "Amount of tempo-synced slapback echo." },
-        { kReverseMix, "Reverse mix", "Level of the reversed swell before the hit." },
-        { kReverseMode, "Reverse sync", "When the reversed swell plays, in time with the host." },
-        { kLockIn, "Freeze hit", "Records the hit once and plays that recording in place of the synth. Most sound controls do nothing while it is on." },
-    });
-    spaceCard_.setRows({ 2, 2 }, { 3, 4, 2 });
-    addAndMakeVisible(dynamicsCard_);
-    addAndMakeVisible(spaceCard_);
-}
+    page->addRow(0, card({ "Compressor", theme::kMint, {
+        { { params::kCompThresh, "Threshold", "Level where the compressor starts to work.", { kHasCompressor } },
+          { params::kCompRatio, "Ratio", "How much the compressor holds back above Threshold.", { kHasCompressor } },
+          { params::kCompAttack, "Attack", "Time until the compressor reacts.", { kHasCompressor }, kAdvanced },
+          { params::kCompRelease, "Release", "Time until the compressor lets go.", { kHasCompressor }, kAdvanced },
+          { params::kCompMakeup, "Makeup", "Level after the compressor.", { kHasCompressor }, kAdvanced },
+          { params::kCompMix, "Mix", "Level of the compressed hit against the plain one." } } }, Header::side }));
 
-void EffectsPanel::setAdvancedMode(bool advanced) {
-    advancedMode_ = advanced;
-    dynamicsCard_.setAdvancedMode(advanced);
-    spaceCard_.setAdvancedMode(advanced);
-    resized();
-    repaint();
-}
-
-void EffectsPanel::resized() {
-    auto area = getLocalBounds();
-    const int gap = 10;
-    dynamicsCard_.setBounds(area.removeFromLeft(area.getWidth() / 2));
-    area.removeFromLeft(gap);
-    spaceCard_.setBounds(area);
-}
-
-PerformancePanel::PerformancePanel(OpenSmackerProcessor& processor)
-    : responseCard_(processor, "Velocity & aftertouch", presets::Section::Transient, theme::kApricot, false),
-      rollCard_(processor, "Host roll & controllers", presets::Section::PreStrike, theme::kIce, false) {
-    using namespace opensmacker::params;
-    const juce::String cancelHint = " Click again or press Escape to cancel.";
-
-    responseCard_.addParameters({
-        { kBodyVelocityDepth, "Body velocity", "How much note velocity changes the body level." },
-        { kWireVelocityDepth, "Wire velocity", "How much note velocity changes the wire level." },
-        { kTransientVelocityDepth, "Strike velocity", "How much note velocity changes the strike level." },
-        { kBodyAftertouchDepth, "Body aftertouch", "How much aftertouch raises the body level." },
-        { kWireAftertouchDepth, "Wire aftertouch", "How much aftertouch raises the wire level." },
-        { kTransientAftertouchDepth, "Strike aftertouch", "How much aftertouch raises the strike level." },
-    });
-    responseCard_.setRows({ 3, 3 });
-
-    rollCard_.addParameters({
-        { kRollEnabled, "Roll", "Repeats the hit in time with the host while playback runs." },
-        { kRollSubdivision, "Rate", "Note length of each roll step." },
-        { kRollProbability, "Probability", "Chance that each roll step plays." },
-        { kRollVelocity, "Velocity", "Velocity of the roll hits without an accent." },
-        { kRollAccentVelocity, "Accent", "Velocity of the accented roll hits." },
-        { kRollAccentEvery, "Accent every", "Number of roll steps from one accent to the next." },
-        { kRollNote, "Roll note", "MIDI note the roll plays." },
-        { kMidiCcBody, "Body CC", "Controller number that sets the body level. Off ignores controllers." },
-        { kMidiCcWire, "Wire CC", "Controller number that sets the wire level. Off ignores controllers." },
-        { kMidiCcTransient, "Strike CC", "Controller number that sets the strike level. Off ignores controllers." },
-    });
-    const auto rollNoteTip = juce::String("Click, then play the note the roll should use.") + cancelHint;
-    rollCard_.addControl(std::make_unique<LearnControl>(processor.displayLastNoteOn, processor.displayNoteOnCount,
-        std::initializer_list<LearnControl::Step>{ { *processor.parameters.getParameter(kRollNote), "Listening" } },
-        "Learn roll note", rollNoteTip), kRollNote, rollNoteTip);
-    const auto addControllerLearn = [this, &processor, &cancelHint](const char* id) {
-        auto& slot = *processor.parameters.getParameter(id);
-        const auto tip = "Click, then move a hardware control to set " + slot.getName(64) + "." + cancelHint;
-        rollCard_.addControl(std::make_unique<LearnControl>(processor.displayLastController, processor.displayControllerCount,
-            std::initializer_list<LearnControl::Step>{ { slot, "Listening" } }, "Learn " + slot.getName(64), tip), id, tip);
-    };
-    addControllerLearn(kMidiCcBody);
-    addControllerLearn(kMidiCcWire);
-    addControllerLearn(kMidiCcTransient);
-    rollCard_.setRows({ 2, 2, 2 }, { 2, 4, 4, 4 });
-
-    addAndMakeVisible(responseCard_);
-    addAndMakeVisible(rollCard_);
-}
-
-void PerformancePanel::setAdvancedMode(bool advanced) {
-    advancedMode_ = advanced;
-    responseCard_.setAdvancedMode(advanced);
-    rollCard_.setAdvancedMode(advanced);
-    resized();
-}
-
-void PerformancePanel::resized() {
-    auto area = getLocalBounds();
-    const int gap = 10;
-    rollCard_.setBounds(area.removeFromRight(area.getWidth() * 46 / 100));
-    area.removeFromRight(gap);
-    responseCard_.setBounds(area);
+    page->addRow(0,
+        card({ "Echo", theme::kCyan, {
+            { { params::kEchoMix, "Mix", "Level of the echo. It repeats every 3/8 of a beat and swaps sides." } } }, Header::side }),
+        card({ "Reverb", theme::kCyan, {
+            { { params::kReverbSize, "Size", "Size of the room.", { kHasReverb } },
+              { params::kReverbDecay, "Decay", "Time until the room is silent.", { kHasReverb } },
+              { params::kReverbDamp, "Damp", "How fast the high end of the room fades.", { kHasReverb }, kAdvanced },
+              { params::kReverbGate, "Gate", "Close the reverb this long after each hit. 0 ms keeps it open.", { kHasReverb }, kAdvanced },
+              { params::kReverbMix, "Mix", "Level of the reverb." } } }, Header::side }));
+    return page;
 }
 
 } // namespace opensmacker::ui

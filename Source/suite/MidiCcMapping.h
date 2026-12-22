@@ -7,11 +7,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
-#include <optional>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -65,16 +64,6 @@ public:
         if (const auto *entry = find(id))
             return entry->effectiveValue();
         return 0.0f;
-    }
-
-    std::optional<float> overrideFor(juce::StringRef id) const noexcept
-    {
-        if (const auto *entry = find(id)) {
-            const float value = entry->binding.load().value;
-            if (std::isfinite(value))
-                return value;
-        }
-        return std::nullopt;
     }
 
     void assignCc(juce::StringRef id, int cc) noexcept
@@ -193,8 +182,6 @@ public:
             entry->clearOverride();
     }
 
-    void clearOverrideFor(juce::StringRef id) noexcept { clearOverride(id); }
-
     void clearPerformance() noexcept
     {
         for (const auto &entry : entries_)
@@ -202,17 +189,8 @@ public:
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
 
-    void setLockCallbacks(std::function<bool(const juce::String &)> isLocked,
-                          std::function<void(const juce::String &, bool)> setLocked)
-    {
-        isLocked_ = std::move(isLocked);
-        setLocked_ = std::move(setLocked);
-    }
-
     bool isLocked(juce::StringRef id) const noexcept
     {
-        if (isLocked_)
-            return isLocked_(juce::String(id));
         if (const auto *entry = find(id))
             return entry->locked.load(std::memory_order_relaxed);
         return false;
@@ -220,11 +198,6 @@ public:
 
     void setLocked(juce::StringRef id, bool locked) noexcept
     {
-        if (setLocked_) {
-            setLocked_(juce::String(id), locked);
-            revision_.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
         if (auto *entry = find(id)) {
             entry->locked.store(locked, std::memory_order_relaxed);
             revision_.fetch_add(1, std::memory_order_relaxed);
@@ -233,12 +206,8 @@ public:
 
     void unlockAll() noexcept
     {
-        for (const auto &entry : entries_) {
-            if (setLocked_)
-                setLocked_(entry->parameter.paramID, false);
-            else
-                entry->locked.store(false, std::memory_order_relaxed);
-        }
+        for (const auto &entry : entries_)
+            entry->locked.store(false, std::memory_order_relaxed);
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -259,7 +228,7 @@ public:
                 r.maxNorm,
                 r.invert,
                 r.curve,
-                isLocked(e->parameter.paramID)
+                e->locked.load(std::memory_order_relaxed)
             });
         }
         return out;
@@ -269,15 +238,11 @@ public:
     {
         if (auto previous = state.getChildWithName("MidiCcMappings"); previous.isValid())
             state.removeChild(previous, nullptr);
+        if (auto previousLocks = state.getChildWithName("LockedParams"); previousLocks.isValid())
+            state.removeChild(previousLocks, nullptr);
 
         juce::ValueTree mappings("MidiCcMappings");
         juce::ValueTree lockedParams("LockedParams");
-        const bool externalLocks = static_cast<bool>(isLocked_) && static_cast<bool>(setLocked_);
-        if (!externalLocks) {
-            if (auto previousLocks = state.getChildWithName("LockedParams"); previousLocks.isValid())
-                state.removeChild(previousLocks, nullptr);
-        }
-
         for (const auto &entry : entries_) {
             const int cc = entry->binding.load().cc;
             if (cc >= 0) {
@@ -295,7 +260,7 @@ public:
                     mapping.setProperty("curve", static_cast<double>(r.curve), nullptr);
                 mappings.appendChild(mapping, nullptr);
             }
-            if (!externalLocks && entry->locked.load(std::memory_order_relaxed)) {
+            if (entry->locked.load(std::memory_order_relaxed)) {
                 juce::ValueTree lockedEntry("Param");
                 lockedEntry.setProperty("id", entry->parameter.paramID, nullptr);
                 lockedParams.appendChild(lockedEntry, nullptr);
@@ -303,18 +268,16 @@ public:
         }
         if (mappings.getNumChildren() != 0)
             state.appendChild(mappings, nullptr);
-        if (!externalLocks && lockedParams.getNumChildren() != 0)
+        if (lockedParams.getNumChildren() != 0)
             state.appendChild(lockedParams, nullptr);
     }
 
     void restoreState(const juce::ValueTree &state)
     {
-        const bool externalLocks = static_cast<bool>(isLocked_) && static_cast<bool>(setLocked_);
         for (const auto &entry : entries_) {
             entry->binding.store({-1, kUnsetValue});
             entry->range.store({0.0f, 1.0f, 0.0f, false});
-            if (!externalLocks)
-                entry->locked.store(false, std::memory_order_relaxed);
+            entry->locked.store(false, std::memory_order_relaxed);
         }
         for (const auto &mapping : state.getChildWithName("MidiCcMappings")) {
             if (!mapping.hasType("Mapping"))
@@ -330,12 +293,10 @@ public:
             const float crv = static_cast<float>(static_cast<double>(mapping.getProperty("curve", 0.0)));
             setMappingRange(id, mn, mx, inv, crv);
         }
-        if (!externalLocks) {
-            for (const auto &lockedEntry : state.getChildWithName("LockedParams")) {
-                if (!lockedEntry.hasType("Param"))
-                    continue;
-                setLocked(lockedEntry.getProperty("id").toString(), true);
-            }
+        for (const auto &lockedEntry : state.getChildWithName("LockedParams")) {
+            if (!lockedEntry.hasType("Param"))
+                continue;
+            setLocked(lockedEntry.getProperty("id").toString(), true);
         }
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -555,8 +516,9 @@ public:
                 const auto txt = aw->getTextEditorContents("val").trim();
                 if (txt.isEmpty())
                     return;
-                const float parsedNorm = e->parameter.getValueForText(txt);
-                setNormalizedParam(*e, parsedNorm);
+                const auto rng = e->parameter.getNormalisableRange();
+                const float parsed = std::clamp(txt.getFloatValue(), rng.start, rng.end);
+                setNormalizedParam(*e, e->parameter.convertTo0to1(parsed));
             }),
             true);
     }
@@ -568,7 +530,7 @@ public:
 
         juce::PopupMenu ccSub;
         addMenuItems(ccSub, id, 10000);
-        menu.addSubMenu("MIDI CC", ccSub);
+        menu.addSubMenu("CC Assignment", ccSub);
 
         juce::PopupMenu valSub;
         std::vector<float> vals;
@@ -624,7 +586,7 @@ public:
             valSub.addSubMenu(name, valParam);
         }
         menu.addSubMenu("Lock Param", lockSub);
-        menu.addSubMenu("MIDI CC", ccSub);
+        menu.addSubMenu("CC Assignment", ccSub);
         menu.addSubMenu("Value", valSub);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
             [this, paramIds = std::move(ids), values = std::move(valueItems),
@@ -744,6 +706,4 @@ private:
     std::vector<std::unique_ptr<Entry>> entries_;
     std::map<juce::String, Entry *, std::less<>> byId_;
     std::unordered_map<const std::atomic<float> *, Entry *> byRaw_;
-    std::function<bool(const juce::String &)> isLocked_;
-    std::function<void(const juce::String &, bool)> setLocked_;
 };
