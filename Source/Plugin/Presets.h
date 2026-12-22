@@ -1,41 +1,25 @@
 #pragma once
 
-#include <juce_audio_processors/juce_audio_processors.h>
-#include <array>
 #include <functional>
+#include <juce_audio_processors/juce_audio_processors.h>
 #include <utility>
 #include <vector>
 
 namespace opensmacker::presets {
 
-// Clap, hat, kick, and snare banks are 56 programs.
-inline constexpr int kFactoryProgramCount = 56;
-
 struct FactoryPreset {
     const char* name;
-    std::vector<std::pair<juce::String, float>> values;
+    // A sound parameter that is not here loads at its default.
+    std::vector<std::pair<const char*, float>> values;
 };
 
-// Sessions save locks by index. Add new sections at the end.
-enum class Section : size_t {
-    VoiceTuning = 0,
-    PreStrike,
-    WiresAir,
-    Transient,
-    SaturationDynamics,
-    Space,
-    Envelope,
-    Output,
-    BodyDetail,
-    Count
-};
+[[nodiscard]] const std::vector<FactoryPreset>& factoryPresets();
+[[nodiscard]] std::vector<juce::String> factoryNames();
 
-using SectionLocks = std::array<bool, static_cast<size_t>(Section::Count)>;
+// How the user plays the drum, such as Roll and Tempo.
+[[nodiscard]] bool isPlayingSetup(const juce::String& id);
 
-const std::vector<FactoryPreset>& factoryPresets();
-int firstPresetForFamily(size_t family) noexcept;
-size_t familyForProgram(int program) noexcept;
-void apply(const FactoryPreset& preset, juce::AudioProcessorValueTreeState& state,
-           const std::function<bool(const juce::String&)>& isParamLocked = {});
+// Leaves the playing setup and protected parameters alone.
+void apply(const FactoryPreset& preset, juce::AudioProcessorValueTreeState& state, const std::function<bool(const juce::String& id)>& isProtected);
 
 } // namespace opensmacker::presets

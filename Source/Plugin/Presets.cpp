@@ -1,210 +1,235 @@
 #include "Presets.h"
+
 #include "Parameters.h"
 
 #include <algorithm>
 #include <array>
-#include <ranges>
 
 namespace opensmacker::presets {
-using namespace opensmacker::params;
 namespace {
-struct Patch {
-    const char* name;
-    int family;
-    int midi, decayMs, shellHz, sweep;
-    float fm;
-    int wireMs;
-    float wire;
-    core::ClickType click;
-    int clickHz;
-    float room;
-    int strikes;
-    float gain, hpf, body, q, highDb, lowDb, tension, width, clickLvl;
-    int pitchMs, wireHp, wireLp, air;
-    float spread, midDb, sustain;
+
+using enum core::VoiceMode;
+using enum core::WireType;
+using enum core::StrikeType;
+using enum core::DistortionType;
+
+struct Dive {
+    float octaves, ms, snapOctaves, snapMs;
 };
-using enum core::ClickType;
 
-constexpr std::array<core::VoiceMode, 4> kVoices{{
-    core::VoiceMode::DanceSnare, core::VoiceMode::FmBell,
-    core::VoiceMode::ClubTom, core::VoiceMode::PrydaRimSmack
-}};
-constexpr std::array<int, 4> kDefaultAir{{ 0, 2, 1, 0 }};
+struct Body {
+    float ring, decayMs, curve, level, highPassHz;
+};
 
-// Family: 0 snare, 1 bell, 2 tom, 3 rim.
-// Snares and rims are noise or a short knock. Bells stay pitched. Toms keep a drum pitch.
-constexpr std::array<Patch, 56> bank{{
-    { "Uplifting / Backbeat Snare", 0, 55, 120, 170, 9, 0.10f, 140, 0.446f, Stick, 3200, 0.030f, 1, -2.0f, 100.0f, 0.60f, 1.4f, 0.5f, -1.0f, 0.62f, 0.95f, 0.35f, 11, 350, 7500, 0, 0.00f, -2.0f, 0.34f },
-    { "Uplifting / Euphoria Snare", 0, 59, 140, 260, 9, 0.14f, 165, 0.277f, Stick, 4100, 0.050f, 1, -1.5f, 150.0f, 0.41f, 1.5f, 2.5f, -1.5f, 0.55f, 1.25f, 0.23f, 10, 800, 12000, 1, 0.05f, 3.5f, 0.36f },
-    { "Uplifting / Silver Mesh Snare", 0, 67, 64, 420, 6, 0.16f, 110, 0.450f, Stick, 5600, 0.020f, 1, -4.0f, 260.0f, 0.33f, 1.3f, 3.5f, -2.5f, 0.90f, 1.05f, 0.32f, 8, 1900, 17000, 1, 0.12f, 4.5f, 0.28f },
-    { "Uplifting / Skyward Snare", 0, 71, 95, 560, 12, 0.18f, 125, 0.321f, Laser, 6400, 0.040f, 1, -1.5f, 140.0f, 0.17f, 1.6f, 4.5f, -1.0f, 0.78f, 1.15f, 0.30f, 9, 2000, 17000, 1, 0.08f, 2.0f, 0.30f },
-    { "Uplifting / Glass Pin Bell", 1, 76, 170, 1400, 0, 0.36f, 18, 0.012f, Mallet, 2800, 0.020f, 1, -2.0f, 220.0f, 0.47f, 3.2f, 0.5f, -1.0f, 0.30f, 0.70f, 0.13f, 8, 1800, 9000, -1, 0.00f, 5.0f, 0.58f },
-    { "Uplifting / Cut Crystal Bell", 1, 81, 150, 2100, 0, 0.22f, 15, 0.015f, Stick, 5200, 0.020f, 1, -0.5f, 340.0f, 0.74f, 2.6f, 2.0f, -1.5f, 0.25f, 0.85f, 0.30f, 6, 2200, 12000, -1, 0.10f, -4.0f, 0.50f },
-    { "Uplifting / Arc Light Chime", 1, 79, 185, 1900, 2, 0.62f, 22, 0.025f, Laser, 4400, 0.030f, 1, -2.0f, 260.0f, 0.66f, 4.2f, 1.0f, -1.0f, 0.35f, 0.95f, 0.17f, 7, 1600, 10000, -1, 0.18f, 1.5f, 0.60f },
-    { "Uplifting / Blue Glass Bell", 1, 74, 210, 1200, 0, 0.28f, 24, 0.014f, Mallet, 2400, 0.040f, 1, -2.0f, 180.0f, 0.54f, 3.4f, -1.0f, -0.5f, 0.28f, 0.65f, 0.13f, 10, 1400, 8000, -1, -0.08f, 3.5f, 0.64f },
-    { "Uplifting / Anthem Tom", 2, 45, 110, 180, 8, 0.10f, 55, 0.140f, Stick, 2400, 0.030f, 1, -1.5f, 70.0f, 0.72f, 1.5f, 1.5f, -1.0f, 0.35f, 0.70f, 0.40f, 18, 900, 10000, 1, 0.00f, -3.5f, 0.48f },
-    { "Uplifting / Lift Fill Tom", 2, 64, 85, 280, 6, 0.14f, 40, 0.094f, Stick, 3100, 0.020f, 2, -2.0f, 136.0f, 0.68f, 1.6f, 2.0f, -2.5f, 0.40f, 0.85f, 0.40f, 12, 1400, 13000, 1, 0.06f, 3.0f, 0.40f },
-    { "Uplifting / Upper Rack Tom", 2, 67, 70, 320, 4, 0.12f, 36, 0.080f, Rimshot, 3300, 0.020f, 1, 0.0f, 148.0f, 0.72f, 1.5f, 3.5f, -3.0f, 0.42f, 0.75f, 0.38f, 10, 1800, 15000, 1, 0.04f, -4.5f, 0.38f },
-    { "Uplifting / High Skin Tom", 2, 69, 60, 360, 3, 0.16f, 32, 0.053f, Rimshot, 3600, 0.015f, 1, -2.0f, 156.0f, 0.64f, 1.7f, 4.0f, -3.0f, 0.50f, 0.80f, 0.45f, 9, 2000, 16000, 1, 0.10f, 2.0f, 0.34f },
-    { "Uplifting / Mainstage Rim", 3, 62, 85, 700, 4, 0.16f, 100, 0.420f, Rimshot, 1800, 0.030f, 1, 2.5f, 180.0f, 0.48f, 1.4f, 1.5f, -2.0f, 0.60f, 0.85f, 0.38f, 8, 280, 4500, -1, 0.00f, -4.0f, 0.40f },
-    { "Uplifting / Pryda Knock", 3, 53, 85, 420, 6, 0.18f, 100, 0.420f, Rimshot, 1400, 0.040f, 1, 1.5f, 160.0f, 0.48f, 1.6f, -1.0f, -1.0f, 0.55f, 0.75f, 0.38f, 10, 250, 4200, -1, -0.04f, 1.5f, 0.40f },
-    { "Uplifting / Bright Rail Rim", 3, 69, 85, 1500, 3, 0.12f, 100, 0.420f, Mallet, 900, 0.010f, 1, -1.0f, 180.0f, 0.48f, 1.3f, 3.0f, -3.0f, 0.78f, 0.95f, 0.38f, 6, 700, 10000, 1, 0.12f, 3.5f, 0.40f },
-    { "Uplifting / Edge Pop Rim", 3, 61, 85, 900, 5, 0.14f, 100, 0.420f, Laser, 3200, 0.020f, 1, 0.5f, 180.0f, 0.48f, 1.4f, 1.0f, -2.0f, 0.64f, 0.80f, 0.38f, 7, 360, 5500, -1, 0.04f, -5.0f, 0.40f },
-    { "Rolling / Shuffle Wire Snare", 0, 59, 112, 260, 9, 0.11f, 150, 0.448f, Stick, 4500, 0.020f, 2, -2.0f, 140.0f, 0.55f, 1.4f, 1.0f, -1.0f, 0.40f, 1.20f, 0.31f, 13, 600, 11000, 0, -0.10f, 3.0f, 0.36f },
-    { "Rolling / Pickup Drag Snare", 0, 53, 120, 190, 6, 0.09f, 145, 0.493f, Stick, 2600, 0.040f, 3, 0.0f, 100.0f, 0.76f, 1.3f, -2.0f, -0.5f, 0.30f, 1.05f, 0.32f, 16, 250, 5500, 2, -0.08f, -4.5f, 0.38f },
-    { "Rolling / Glass Pair Bell", 1, 77, 155, 1550, 0, 0.34f, 16, 0.020f, Stick, 4200, 0.030f, 2, 1.0f, 250.0f, 0.74f, 3.0f, 1.5f, -1.0f, 0.32f, 0.90f, 0.26f, 7, 1900, 10000, -1, 0.06f, -2.5f, 0.52f },
-    { "Rolling / Quiet Chime", 1, 72, 230, 1100, 0, 0.18f, 28, 0.013f, Mallet, 2200, 0.050f, 1, -1.5f, 170.0f, 0.48f, 2.8f, -1.5f, -0.5f, 0.22f, 0.55f, 0.10f, 12, 1200, 7000, -1, -0.12f, 5.0f, 0.66f },
-    { "Rolling / Triplet Tom", 2, 59, 75, 230, 10, 0.11f, 30, 0.072f, Laser, 2000, 0.000f, 1, -2.0f, 116.0f, 0.65f, 1.4f, 2.5f, -2.0f, 0.32f, 0.60f, 0.30f, 11, 1100, 11500, 1, 0.00f, 1.5f, 0.36f },
-    { "Rolling / Rack Bounce Tom", 2, 51, 100, 170, 4, 0.09f, 50, 0.300f, Stick, 2600, 0.025f, 2, -1.5f, 68.0f, 0.72f, 1.5f, 0.0f, -1.0f, 0.36f, 0.72f, 0.40f, 16, 400, 5500, 0, -0.04f, 3.5f, 0.46f },
-    { "Rolling / Clack Pair Rim", 3, 60, 85, 800, 3, 0.10f, 100, 0.420f, Mallet, 1400, 0.020f, 2, 2.0f, 180.0f, 0.48f, 1.3f, 0.5f, -2.0f, 0.58f, 1.00f, 0.38f, 8, 280, 4500, -1, 0.00f, 4.5f, 0.40f },
-    { "Rolling / Rim Pocket", 3, 72, 85, 1800, 5, 0.16f, 100, 0.420f, Laser, 5500, 0.030f, 1, 1.0f, 150.0f, 0.48f, 1.5f, -0.5f, -1.0f, 0.48f, 0.65f, 0.38f, 12, 450, 7000, -1, -0.08f, -3.5f, 0.40f },
-    { "Progressive / Wire Brush Snare", 0, 61, 100, 240, 4, 0.06f, 180, 0.820f, Mallet, 2200, 0.040f, 1, -1.5f, 140.0f, 0.40f, 1.3f, -1.0f, 0.0f, 0.22f, 1.10f, 0.28f, 20, 500, 7000, 2, -0.10f, -3.5f, 0.46f },
-    { "Progressive / Half Time Snare", 0, 42, 210, 100, 5, 0.08f, 190, 0.450f, Stick, 1600, 0.060f, 1, 0.0f, 55.0f, 0.86f, 1.2f, -2.0f, 0.5f, 0.25f, 0.85f, 0.26f, 24, 160, 2800, 0, -0.12f, -4.5f, 0.50f },
-    { "Progressive / Tube Choir Bell", 1, 69, 240, 980, 0, 0.40f, 36, 0.020f, Mallet, 2000, 0.050f, 1, -2.0f, 160.0f, 0.52f, 3.6f, -1.0f, -0.5f, 0.26f, 0.60f, 0.10f, 14, 1100, 6500, -1, -0.05f, 5.0f, 0.66f },
-    { "Progressive / Bell Drop", 1, 67, 200, 860, 5, 0.26f, 30, 0.030f, Mallet, 1900, 0.040f, 1, 0.5f, 150.0f, 0.76f, 2.8f, -1.5f, -0.5f, 0.24f, 0.55f, 0.18f, 18, 1000, 6000, -1, -0.10f, -4.0f, 0.58f },
-    { "Progressive / Round Skin Tom", 2, 58, 110, 200, 3, 0.05f, 70, 0.193f, Stick, 1500, 0.040f, 1, -2.0f, 110.0f, 0.63f, 1.3f, 1.5f, -1.5f, 0.24f, 0.55f, 0.23f, 26, 800, 9000, 1, -0.10f, 3.5f, 0.55f },
-    { "Progressive / Deep Pair Tom", 2, 42, 150, 90, 7, 0.07f, 55, 0.160f, Mallet, 1400, 0.030f, 2, 3.0f, 70.0f, 0.72f, 1.2f, -3.5f, -2.5f, 0.22f, 0.50f, 0.24f, 22, 200, 2800, 2, -0.08f, -5.0f, 0.52f },
-    { "Progressive / Side Stick Rim", 3, 74, 85, 1900, 2, 0.08f, 100, 0.420f, Laser, 6800, 0.015f, 1, -0.5f, 170.0f, 0.48f, 1.2f, 3.5f, -1.5f, 0.40f, 0.55f, 0.38f, 10, 1400, 15000, -1, -0.06f, -3.5f, 0.40f },
-    { "Progressive / Hollow Rail Rim", 3, 59, 85, 600, 3, 0.09f, 100, 0.420f, Mallet, 1100, 0.030f, 1, 0.0f, 160.0f, 0.48f, 1.3f, -2.0f, -1.0f, 0.34f, 0.60f, 0.38f, 12, 600, 8500, 2, -0.10f, 3.0f, 0.40f },
-    { "Psy / Cut Through Snare", 0, 62, 95, 300, 14, 0.20f, 80, 0.399f, Stick, 3600, 0.010f, 1, -2.0f, 240.0f, 0.46f, 1.7f, 1.0f, -3.0f, 0.92f, 0.75f, 0.40f, 6, 900, 10000, 0, 0.16f, 2.0f, 0.24f },
-    { "Psy / Taut Skin Snare", 0, 66, 110, 250, 12, 0.18f, 75, 0.500f, Rimshot, 2400, 0.015f, 1, -1.5f, 200.0f, 0.60f, 1.8f, 0.5f, -2.0f, 0.95f, 0.65f, 0.58f, 6, 700, 8000, 0, 0.12f, -2.5f, 0.22f },
-    { "Psy / Signal Key Bell", 1, 73, 145, 1850, 3, 0.58f, 20, 0.040f, Laser, 4000, 0.015f, 1, 0.5f, 280.0f, 0.78f, 4.4f, 1.5f, -1.5f, 0.38f, 0.85f, 0.18f, 6, 2000, 11000, -1, 0.20f, -4.0f, 0.50f },
-    { "Psy / Clockwork Bell", 1, 86, 120, 2300, 1, 0.66f, 15, 0.020f, Stick, 6000, 0.000f, 1, -1.5f, 400.0f, 0.72f, 4.8f, 2.5f, -2.0f, 0.42f, 0.70f, 0.32f, 5, 2300, 13000, -1, 0.22f, 1.5f, 0.42f },
-    { "Psy / Pitch Pocket Tom", 2, 58, 100, 200, 16, 0.15f, 34, 0.100f, Laser, 2400, 0.020f, 1, -2.0f, 112.0f, 0.72f, 1.6f, 1.5f, -2.0f, 0.40f, 0.70f, 0.40f, 8, 900, 10500, 1, 0.10f, -5.0f, 0.40f },
-    { "Psy / Dry Circuit Tom", 2, 55, 80, 210, 12, 0.18f, 30, 0.059f, Laser, 3000, 0.000f, 1, -2.0f, 100.0f, 0.53f, 1.7f, 3.0f, -2.5f, 0.48f, 0.55f, 0.32f, 7, 1600, 14500, 1, 0.14f, 4.5f, 0.34f },
-    { "Psy / Edge Flick Rim", 3, 68, 85, 760, 4, 0.14f, 100, 0.420f, Rimshot, 1600, 0.000f, 1, -0.5f, 180.0f, 0.48f, 1.4f, 3.0f, -3.0f, 0.80f, 0.80f, 0.38f, 5, 280, 4500, 1, 0.14f, 3.0f, 0.40f },
-    { "Psy / Chrome Edge Rim", 3, 66, 85, 820, 5, 0.22f, 100, 0.420f, Mallet, 2000, 0.015f, 1, -0.5f, 180.0f, 0.48f, 1.6f, 2.0f, -2.5f, 0.74f, 0.75f, 0.38f, 6, 450, 7000, -1, 0.10f, -4.5f, 0.40f },
-    { "Tech / Crossbar Snare", 0, 56, 115, 200, 8, 0.17f, 95, 0.497f, Rimshot, 2000, 0.020f, 1, -2.0f, 140.0f, 0.63f, 1.6f, -1.0f, -1.5f, 0.80f, 0.70f, 0.51f, 10, 450, 6500, 0, 0.06f, -2.5f, 0.30f },
-    { "Tech / Close Mic Snare", 0, 49, 125, 160, 5, 0.06f, 85, 0.620f, Mallet, 1400, 0.000f, 1, -2.0f, 100.0f, 0.72f, 1.3f, -3.0f, -1.0f, 0.50f, 0.25f, 0.30f, 14, 200, 4000, 2, -0.04f, 5.0f, 0.32f },
-    { "Tech / Steel Dot Bell", 1, 70, 130, 1150, 2, 0.60f, 16, 0.023f, Rimshot, 2800, 0.010f, 1, -2.0f, 230.0f, 0.71f, 4.5f, 0.5f, -1.5f, 0.45f, 0.65f, 0.28f, 6, 1700, 9000, -1, 0.18f, 1.5f, 0.46f },
-    { "Tech / Muted Pipe Bell", 1, 68, 145, 900, 1, 0.20f, 20, 0.021f, Mallet, 2100, 0.000f, 1, -1.5f, 170.0f, 0.53f, 2.4f, -2.0f, -1.0f, 0.28f, 0.50f, 0.11f, 10, 900, 5500, -1, -0.14f, 3.5f, 0.50f },
-    { "Tech / Floor Pocket Tom", 2, 57, 95, 220, 5, 0.07f, 46, 0.114f, Rimshot, 1400, 0.015f, 1, -1.5f, 108.0f, 0.68f, 1.3f, 2.5f, -2.0f, 0.28f, 0.55f, 0.27f, 18, 1000, 11000, 1, -0.06f, 4.5f, 0.50f },
-    { "Tech / Low Runner Tom", 2, 68, 70, 340, 4, 0.09f, 34, 0.080f, Rimshot, 1300, 0.000f, 1, 0.5f, 180.0f, 0.72f, 1.3f, 3.5f, -1.5f, 0.30f, 0.48f, 0.30f, 12, 1600, 15000, 1, 0.00f, -3.5f, 0.42f },
-    { "Tech / Hard Lip Rim", 3, 63, 85, 1400, 5, 0.20f, 100, 0.420f, Laser, 4800, 0.010f, 1, -0.5f, 180.0f, 0.48f, 1.5f, 1.5f, -2.5f, 0.76f, 0.70f, 0.38f, 6, 360, 5500, -1, 0.10f, -4.5f, 0.40f },
-    { "Tech / Dry Tap Rim", 3, 65, 85, 1200, 2, 0.08f, 100, 0.420f, Rimshot, 2200, 0.000f, 1, 0.5f, 180.0f, 0.48f, 1.2f, 1.0f, -2.5f, 0.62f, 0.45f, 0.38f, 5, 600, 8500, 1, 0.00f, 2.0f, 0.40f },
-    { "Classic / Downbeat Snare", 0, 47, 170, 130, 11, 0.10f, 155, 0.487f, Stick, 2900, 0.050f, 1, -2.0f, 75.0f, 0.68f, 1.4f, -1.5f, 0.0f, 0.42f, 0.85f, 0.33f, 18, 180, 5200, 0, -0.06f, 1.5f, 0.44f },
-    { "Classic / Paper Head Snare", 0, 60, 85, 240, 6, 0.08f, 90, 0.480f, Stick, 5400, 0.000f, 1, -0.5f, 160.0f, 0.52f, 1.4f, 2.0f, -2.0f, 0.66f, 0.75f, 0.36f, 8, 600, 9000, 2, 0.08f, -1.5f, 0.26f },
-    { "Classic / Bronze Lip Bell", 1, 64, 205, 680, 0, 0.52f, 32, 0.032f, Rimshot, 1550, 0.035f, 1, -1.5f, 130.0f, 0.64f, 4.0f, -1.5f, -0.5f, 0.36f, 0.55f, 0.17f, 11, 700, 5200, -1, 0.06f, 3.5f, 0.64f },
-    { "Classic / Vintage Chime", 1, 71, 225, 1100, 0, 0.30f, 30, 0.025f, Mallet, 2300, 0.050f, 1, 1.5f, 190.0f, 0.78f, 3.2f, -0.5f, -0.5f, 0.28f, 0.65f, 0.16f, 13, 1300, 7500, -1, -0.04f, -5.0f, 0.66f },
-    { "Classic / Dusty Rack Tom", 2, 49, 155, 145, 2, 0.09f, 65, 0.340f, Mallet, 2500, 0.040f, 1, 0.0f, 76.0f, 0.72f, 1.4f, -2.0f, -1.0f, 0.30f, 0.60f, 0.38f, 20, 300, 4000, 2, -0.06f, -3.5f, 0.48f },
-    { "Classic / Rubber Head Tom", 2, 43, 210, 95, 2, 0.05f, 50, 0.100f, Mallet, 1700, 0.010f, 1, -0.5f, 58.0f, 0.72f, 1.2f, -4.0f, -2.0f, 0.22f, 0.50f, 0.24f, 24, 180, 2200, 2, -0.14f, 3.0f, 0.54f },
-    { "Classic / Woodblock Rim", 3, 67, 85, 1100, 1, 0.06f, 100, 0.420f, Mallet, 1300, 0.000f, 1, 0.5f, 180.0f, 0.48f, 1.2f, -1.0f, -2.0f, 0.36f, 0.40f, 0.38f, 6, 280, 4500, 2, -0.12f, 2.0f, 0.40f },
-    { "Classic / Club Rim", 3, 49, 95, 400, 6, 0.18f, 100, 0.420f, Rimshot, 1600, 0.050f, 1, 3.0f, 130.0f, 0.48f, 1.5f, -0.5f, -1.0f, 0.44f, 0.65f, 0.38f, 13, 450, 7000, -1, -0.06f, -2.5f, 0.40f },
-}};
+struct Wires {
+    core::WireType type;
+    float decayMs, curve, tension, width, level, highPassHz, lowPassHz;
+    float attackMs = 0.0f;
+};
 
-FactoryPreset makePreset(const Patch& p) {
-    // Family order matches the bank: snare, bell, tom, rim.
-    constexpr std::array<float, 4> kDecayScale{ 1.55f, 1.35f, 1.65f, 1.1f };
-    constexpr std::array<float, 4> kMinDecay{ 200.0f, 260.0f, 190.0f, 100.0f };
-    constexpr std::array<float, 4> kWireScale{ 1.9f, 1.0f, 1.25f, 1.35f };
-    constexpr std::array<float, 4> kMinWire{ 240.0f, 40.0f, 70.0f, 120.0f };
-    constexpr std::array<float, 4> kWireCurve{ -0.08f, -0.18f, -0.18f, -0.30f };
-    const auto family = static_cast<size_t>(p.family);
-    const float decay = std::clamp(static_cast<float>(p.decayMs) * kDecayScale[family], kMinDecay[family], 1100.0f);
-    const float wireDecay = std::clamp(static_cast<float>(p.wireMs) * kWireScale[family], kMinWire[family], 1000.0f);
-    const int air = p.air >= 0 ? p.air : kDefaultAir[static_cast<size_t>(p.family)];
-    const float bodyLpf = p.family == 1 ? 15000.0f : (p.highDb < -1.0f ? 8500.0f : 12000.0f);
-    return { p.name, {
-        { kVoiceMode, static_cast<float>(kVoices[static_cast<size_t>(p.family)]) },
-        { kToneQ, p.q },
-        { kToneDecay, decay },
-        { kTonePitchEnv, static_cast<float>(p.sweep) },
-        { kTonePitchDecay, static_cast<float>(p.pitchMs) },
-        { kToneLevel, p.body },
-        { kBodyHPF, p.hpf },
-        { kBodyLPF, bodyLpf },
-        { kAmpEnabled, 0 },
-        { kAmpAttack, 0.2f },
-        { kAmpDecay, std::clamp(decay * 0.92f, 48.0f, 600.0f) },
-        { kAmpSustain, p.sustain },
-        { kAmpRelease, std::clamp(decay * 0.7f, 36.0f, 480.0f) },
-        { kPreBursts, static_cast<float>(p.strikes) },
-        { kPreSpread, p.strikes > 2 ? 4.0f : 5.5f },
-        { kPreDecay, 3.5f },
-        { kPreJitter, 0.06f },
-        { kFlamSpread, 0.35f },
-        { kPreLevel, 0.42f },
-        { kNoiseType, static_cast<float>(air) },
-        { kNoiseAttack, 0.15f },
-        { kNoiseHold, 0.4f },
-        { kNoiseDecay, wireDecay },
-        { kNoiseCurve, kWireCurve[family] },
-        { kNoiseHPF, static_cast<float>(p.wireHp) },
-        { kNoiseLPF, static_cast<float>(p.wireLp) },
-        { kNoiseStereoWidth, p.width },
-        { kNoiseLevel, p.wire },
-        { kWireTension, p.tension },
-        { kClickType, static_cast<float>(p.click) },
-        { kClickFreq, static_cast<float>(p.clickHz) },
-        { kClickLevel, p.clickLvl },
-        { kTransientHPF, p.family == 3 ? 160.0f : 70.0f },
-        { kTransientLPF, 14000 },
-        { kDistType, 0 },
-        { kDistDrive, 0.03f },
-        { kDistTone, 0 },
-        { kDistMix, 0.06f },
-        { kCompThresh, -20 },
-        { kCompRatio, 1.5f },
-        { kCompAttack, 2.0f },
-        { kCompRelease, 110 },
-        { kCompMakeup, 0 },
-        { kCompMix, 0.16f },
-        { kLimiterEnabled, 1 },
-        { kLimiterCeiling, -1 },
-        { kLimiterRelease, 35 },
-        { kReverbSize, 0.30f },
-        { kReverbDecay, 150 },
-        { kReverbDamp, 0.64f },
-        { kReverbGate, 70 },
-        { kReverbMix, p.room },
-        { kEchoMix, 0 },
-        { kReverseMode, 0 },
-        { kReverseMix, 0 },
-        { kLockIn, 0 },
-        { kEqLowFreq, 90 },
-        { kEqLowDb, p.lowDb },
-        { kEqMidFreq, std::clamp(static_cast<float>(p.shellHz) * (p.family == 1 ? 0.85f : 2.2f), 280.0f, 5200.0f) },
-        { kEqMidDb, p.midDb },
-        { kEqHighFreq, 6800 },
-        { kEqHighDb, p.highDb },
-        { kStereoWidth, 1 },
-        { kOutputGain, p.gain },
-    } };
-}
+struct Strike {
+    core::StrikeType type;
+    float level, hz, ms, punch;
+};
+
+struct Finish {
+    float outputDb;
+    float room = 0.0f;
+    float roomMs = 400.0f;
+    float flamStrokes = 1.0f;
+    float flamMs = 11.0f;
+    float drive = 0.0f;
+    core::DistortionType driveType = tape;
+};
+
+struct Design {
+    const char* name;
+    core::VoiceMode drum;
+    float root;
+    Dive dive;
+    Body body;
+    Wires wires;
+    Strike strike;
+    Finish finish;
+};
+
+// Hosts store the program number, so the order must not change.
+constexpr std::array<Design, 56> kDesigns{ {
+    { "Uplifting / Backbeat Snare", snare, 55, { 0.7f, 38, 0.9f, 1.8f }, { 3.2f, 190, 0.35f, 0.80f, 90 },
+      { snareWires, 300, 0.35f, 0.62f, 1.00f, 0.80f, 350, 12000 }, { stick, 0.50f, 3200, 6, 0.25f }, { 4, 0.05f } },
+    { "Uplifting / Euphoria Snare", snare, 59, { 0.6f, 60, 1.0f, 1.6f }, { 4.0f, 210, 0.30f, 0.52f, 150 },
+      { snareWires, 440, 0.20f, 0.55f, 1.35f, 0.88f, 900, 17000 }, { stick, 0.42f, 4600, 5, 0.20f }, { 2.5f, 0.14f, 600 } },
+    { "Uplifting / Silver Mesh Snare", snare, 64, { 0.45f, 24, 0.8f, 1.2f }, { 9.0f, 200, 0.45f, 0.42f, 240 },
+      { snareWires, 240, 0.40f, 0.95f, 1.10f, 0.78f, 2200, 18000 }, { stick, 0.48f, 7200, 4, 0.35f }, { 6, 0.04f } },
+    { "Uplifting / Skyward Snare", snare, 60, { 2.0f, 180, 0.6f, 2.4f }, { 4.5f, 260, 0.35f, 0.84f, 160 },
+      { velvetAir, 420, 0.20f, 0.90f, 1.25f, 0.62f, 2500, 18000 }, { laser, 0.56f, 5200, 18, 0.15f }, { 3.5f, 0.10f, 500 } },
+    { "Uplifting / Glass Pin Bell", bell, 76, { 0, 40, 0.25f, 1.0f }, { 1.5f, 520, 0.45f, 0.86f, 200 },
+      { metallicRing, 60, 0.50f, 0.95f, 0.80f, 0.34f, 2500, 18000 }, { stick, 0.44f, 8000, 3, 0.25f }, { 5, 0.05f } },
+    { "Uplifting / Cut Crystal Bell", bell, 81, { 0, 40, 0.20f, 0.8f }, { 15.0f, 820, 0.38f, 0.62f, 300 },
+      { metallicRing, 460, 0.35f, 1.00f, 1.20f, 0.52f, 1500, 18000 }, { stick, 0.36f, 5400, 4, 0.20f }, { 2.5f, 0.07f } },
+    { "Uplifting / Arc Light Chime", bell, 79, { 0.18f, 60, 0.30f, 1.5f }, { 4.0f, 960, 0.28f, 0.72f, 240 },
+      { velvetAir, 560, 0.25f, 0.80f, 1.60f, 0.26f, 2500, 18000, 14 }, { laser, 0.40f, 4600, 20, 0.10f }, { 3, 0.12f, 600 } },
+    { "Uplifting / Blue Glass Bell", bell, 74, { 0, 40, 0.15f, 1.2f }, { 3.0f, 1040, 0.28f, 0.86f, 160 },
+      { velvetAir, 20, 0.50f, 0.50f, 0.50f, 0, 1400, 9000 }, { mallet, 0.62f, 3800, 14, 0 }, { 2, 0.06f } },
+    { "Uplifting / Anthem Tom", tom, 45, { 1.0f, 260, 0.7f, 3.0f }, { 3.5f, 480, 0.30f, 0.90f, 45 },
+      { snareWires, 300, 0.30f, 0.45f, 1.00f, 0.36f, 700, 10000 }, { stick, 0.50f, 3000, 7, 0.30f }, { 3, 0.12f, 500 } },
+    { "Uplifting / Lift Fill Tom", tom, 52, { 0.75f, 200, 0.7f, 2.5f }, { 4.0f, 380, 0.32f, 0.88f, 70 },
+      { velvetAir, 110, 0.50f, 0.55f, 1.00f, 0.26f, 1300, 13000 }, { stick, 0.44f, 3200, 6, 0.25f }, { 4, 0.07f, 400, 2, 18 } },
+    { "Uplifting / Upper Rack Tom", tom, 55, { 0.3f, 140, 0.4f, 2.0f }, { 8.0f, 360, 0.30f, 0.86f, 90 },
+      { velvetAir, 130, 0.50f, 0.60f, 0.90f, 0.30f, 2500, 16000 }, { rimshot, 0.50f, 3400, 10, 0.10f }, { 4, 0.05f } },
+    { "Uplifting / High Skin Tom", tom, 59, { 0.12f, 60, 1.1f, 1.6f }, { 1.0f, 230, 0.40f, 0.94f, 110 },
+      { whiteSizzle, 25, 0.50f, 0.20f, 0.60f, 0.24f, 800, 6000 }, { stick, 0.60f, 1700, 9, 0.45f }, { 5, 0.03f } },
+    { "Uplifting / Mainstage Rim", rim, 62, { 0.25f, 14, 0.9f, 1.4f }, { 3.5f, 110, 0.35f, 0.76f, 180 },
+      { whiteSizzle, 170, 0.35f, 0.50f, 1.20f, 0.60f, 900, 11000 }, { rimshot, 0.62f, 2000, 14, 0.40f }, { 5, 0.16f, 300 } },
+    { "Uplifting / Pryda Knock", rim, 53, { 0.4f, 30, 1.2f, 1.8f }, { 2.0f, 150, 0.35f, 0.96f, 110 },
+      { snareWires, 150, 0.40f, 0.30f, 0.90f, 0.36f, 300, 4500 }, { rimshot, 0.50f, 1200, 14, 0.35f }, { 6, 0.22f, 340 } },
+    { "Uplifting / Bright Rail Rim", rim, 69, { 0.2f, 10, 0.6f, 1.0f }, { 10.0f, 130, 0.35f, 0.70f, 260 },
+      { metallicRing, 100, 0.40f, 0.70f, 1.10f, 0.40f, 1500, 16000 }, { stick, 0.44f, 6000, 5, 0.30f }, { 11, 0.03f } },
+    { "Uplifting / Edge Pop Rim", rim, 61, { 2.2f, 40, 1.0f, 1.2f }, { 2.0f, 110, 0.40f, 0.94f, 200 },
+      { whiteSizzle, 30, 0.50f, 0.50f, 0.90f, 0.16f, 900, 10000 }, { laser, 0.46f, 2000, 18, 0.45f }, { 4, 0.05f } },
+
+    { "Rolling / Shuffle Wire Snare", snare, 57, { 0.55f, 30, 0.8f, 1.5f }, { 3.0f, 170, 0.40f, 0.72f, 130 },
+      { snareWires, 260, 0.40f, 0.42f, 1.20f, 0.82f, 600, 13000 }, { stick, 0.46f, 4300, 5, 0.20f }, { 4, 0.04f, 400, 2, 19 } },
+    { "Rolling / Pickup Drag Snare", snare, 53, { 0.6f, 36, 0.7f, 2.0f }, { 3.0f, 190, 0.35f, 0.80f, 100 },
+      { snareWires, 250, 0.35f, 0.30f, 1.05f, 0.78f, 280, 9000 }, { stick, 0.44f, 2700, 6, 0.15f }, { 6, 0.04f, 400, 3, 24 } },
+    { "Rolling / Glass Pair Bell", bell, 77, { 0, 40, 0.20f, 1.0f }, { 9.0f, 700, 0.40f, 0.78f, 240 },
+      { metallicRing, 240, 0.40f, 0.65f, 1.00f, 0.34f, 1800, 14000 }, { stick, 0.38f, 4400, 4, 0.15f }, { 3.5f, 0.06f, 400, 2, 42 } },
+    { "Rolling / Quiet Chime", bell, 72, { 0, 40, 0.10f, 1.5f }, { 0.5f, 940, 0.22f, 0.86f, 150 },
+      { velvetAir, 60, 0.50f, 0.30f, 0.60f, 0, 1200, 6000 }, { mallet, 0.08f, 1500, 12, 0 }, { 3.5f, 0.08f, 600 } },
+    { "Rolling / Triplet Tom", tom, 52, { 1.3f, 160, 0.6f, 2.0f }, { 3.0f, 270, 0.42f, 0.90f, 80 },
+      { whiteSizzle, 90, 0.50f, 0.80f, 0.90f, 0.26f, 2500, 16000 }, { stick, 0.36f, 5200, 4, 0.30f }, { 4, 0.02f } },
+    { "Rolling / Rack Bounce Tom", tom, 50, { 0.5f, 220, 0.6f, 3.0f }, { 3.6f, 380, 0.30f, 0.90f, 60 },
+      { snareWires, 160, 0.40f, 0.35f, 1.00f, 0.34f, 400, 5000 }, { stick, 0.42f, 2700, 7, 0.20f }, { 4, 0.05f, 400, 2, 30 } },
+    { "Rolling / Clack Pair Rim", rim, 60, { 0.2f, 12, 0.7f, 1.2f }, { 3.5f, 90, 0.45f, 0.78f, 180 },
+      { whiteSizzle, 70, 0.40f, 0.50f, 1.10f, 0.32f, 700, 9000 }, { mallet, 0.62f, 2600, 8, 0.30f }, { 4, 0.04f, 400, 2, 22 } },
+    { "Rolling / Rim Pocket", rim, 72, { 0.3f, 10, 0.5f, 1.0f }, { 6.0f, 75, 0.45f, 0.72f, 420 },
+      { snareWires, 60, 0.50f, 0.60f, 0.80f, 0.40f, 400, 5000 }, { stick, 0.40f, 1800, 6, 0.35f }, { 11, 0.02f } },
+
+    { "Progressive / Wire Brush Snare", snare, 57, { 0.3f, 30, 0.3f, 2.0f }, { 2.6f, 180, 0.30f, 0.50f, 140 },
+      { velvetAir, 360, 0.10f, 0.60f, 1.20f, 0.95f, 700, 10000, 8 }, { mallet, 0.26f, 2000, 8, 0 }, { 3, 0.07f } },
+    { "Progressive / Half Time Snare", snare, 48, { 0.7f, 60, 0.7f, 3.0f }, { 3.0f, 360, 0.25f, 0.92f, 50 },
+      { snareWires, 460, 0.25f, 0.35f, 0.90f, 0.70f, 220, 6500 }, { stick, 0.44f, 1900, 9, 0.25f }, { 4, 0.14f, 600 } },
+    { "Progressive / Tube Choir Bell", bell, 69, { 0, 40, 0.10f, 1.5f }, { 15.0f, 980, 0.18f, 0.66f, 150 },
+      { metallicRing, 700, 0.15f, 0.30f, 1.60f, 0.50f, 700, 9000, 12 }, { mallet, 0.18f, 2000, 10, 0 }, { 2, 0.12f, 600 } },
+    { "Progressive / Bell Drop", bell, 67, { 1.2f, 400, 0.20f, 2.0f }, { 6.0f, 940, 0.28f, 0.84f, 140 },
+      { metallicRing, 160, 0.40f, 0.30f, 1.00f, 0.14f, 900, 8000 }, { mallet, 0.30f, 1900, 9, 0.10f }, { 2.5f, 0.10f } },
+    { "Progressive / Round Skin Tom", tom, 47, { 0.35f, 400, 0.2f, 4.0f }, { 0.8f, 500, 0.25f, 0.96f, 45 },
+      { velvetAir, 20, 0.50f, 0.50f, 0.50f, 0.04f, 700, 8000 }, { mallet, 0.36f, 1500, 12, 0 }, { 2.5f, 0.08f } },
+    { "Progressive / Deep Pair Tom", tom, 41, { 0.6f, 300, 0.5f, 4.0f }, { 3.4f, 480, 0.28f, 0.95f, 38 },
+      { velvetAir, 90, 0.40f, 0.40f, 0.70f, 0.18f, 500, 5000 }, { mallet, 0.46f, 1500, 12, 0.15f }, { 2.5f, 0.07f, 400, 2, 42 } },
+    { "Progressive / Side Stick Rim", rim, 74, { 0.1f, 8, 0.4f, 1.0f }, { 1.4f, 95, 0.40f, 0.92f, 240 },
+      { whiteSizzle, 25, 0.50f, 0.90f, 0.70f, 0.40f, 2500, 18000 }, { stick, 0.36f, 9000, 3, 0.30f }, { 7.5f, 0.06f } },
+    { "Progressive / Hollow Rail Rim", rim, 59, { 0.2f, 16, 0.4f, 1.5f }, { 9.0f, 140, 0.25f, 0.84f, 160 },
+      { metallicRing, 120, 0.40f, 0.20f, 0.80f, 0.20f, 700, 6000 }, { mallet, 0.40f, 1200, 10, 0.10f }, { 8.5f, 0.09f, 260 } },
+
+    { "Psy / Cut Through Snare", snare, 62, { 2.4f, 80, 1.0f, 1.0f }, { 3.5f, 170, 0.45f, 0.90f, 200 },
+      { whiteSizzle, 250, 0.45f, 0.70f, 0.80f, 0.66f, 1400, 14000 }, { laser, 0.50f, 3800, 8, 0.55f }, { 1, 0, 400, 1, 11, 0.12f, hardClip } },
+    { "Psy / Taut Skin Snare", snare, 66, { 0.6f, 40, 1.4f, 0.9f }, { 10.0f, 220, 0.45f, 0.90f, 200 },
+      { snareWires, 230, 0.45f, 0.95f, 0.70f, 0.40f, 800, 11000 }, { rimshot, 0.72f, 2600, 9, 0.50f }, { 3, 0.02f } },
+    { "Psy / Signal Key Bell", bell, 73, { 0.8f, 90, 0.4f, 1.0f }, { 9.0f, 440, 0.45f, 0.70f, 260 },
+      { metallicRing, 200, 0.45f, 0.75f, 1.10f, 0.50f, 1800, 15000 }, { laser, 0.56f, 4200, 16, 0.25f }, { 5.5f, 0.03f } },
+    { "Psy / Clockwork Bell", bell, 86, { 0.1f, 14, 0.3f, 0.6f }, { 12.0f, 360, 0.50f, 0.70f, 380 },
+      { metallicRing, 140, 0.50f, 0.95f, 0.90f, 0.40f, 2300, 18000 }, { stick, 0.50f, 6200, 3, 0.35f }, { 5.5f } },
+    { "Psy / Pitch Pocket Tom", tom, 50, { 3.0f, 260, 0.4f, 1.6f }, { 2.4f, 310, 0.38f, 0.94f, 70 },
+      { velvetAir, 30, 0.50f, 0.60f, 0.90f, 0.10f, 1000, 11000 }, { laser, 0.30f, 2600, 10, 0.40f }, { 4, 0.02f } },
+    { "Psy / Dry Circuit Tom", tom, 53, { 1.2f, 400, 0.2f, 1.2f }, { 0.5f, 340, 0.30f, 0.90f, 70 },
+      { whiteSizzle, 140, 0.40f, 0.50f, 0.60f, 0.34f, 700, 9000 }, { stick, 0.24f, 2400, 4, 0.10f }, { 2, 0, 400, 1, 11, 0.12f, hardClip } },
+    { "Psy / Edge Flick Rim", rim, 68, { 1.1f, 20, 1.0f, 0.8f }, { 4.0f, 100, 0.50f, 0.70f, 200 },
+      { whiteSizzle, 90, 0.45f, 1.00f, 1.00f, 0.66f, 2500, 17000 }, { rimshot, 0.62f, 3600, 8, 0.55f }, { 4 } },
+    { "Psy / Chrome Edge Rim", rim, 66, { 0.5f, 9, 0.8f, 0.8f }, { 11.0f, 130, 0.45f, 0.56f, 220 },
+      { metallicRing, 170, 0.35f, 0.90f, 1.10f, 0.62f, 1200, 17000 }, { stick, 0.46f, 5000, 4, 0.40f }, { 9.5f, 0.03f } },
+
+    { "Tech / Crossbar Snare", snare, 56, { 0.6f, 26, 0.9f, 1.4f }, { 6.0f, 180, 0.40f, 0.76f, 120 },
+      { metallicRing, 230, 0.35f, 0.55f, 0.90f, 0.62f, 500, 11000 }, { rimshot, 0.56f, 2100, 9, 0.40f }, { -0.5f, 0.04f, 400, 1, 11, 0.25f, tube } },
+    { "Tech / Close Mic Snare", snare, 50, { 0.45f, 40, 0.7f, 1.8f }, { 1.6f, 210, 0.40f, 0.90f, 90 },
+      { snareWires, 230, 0.40f, 0.50f, 0.20f, 0.72f, 260, 6000 }, { mallet, 0.60f, 1500, 9, 0.30f }, { 0.5f, 0, 400, 1, 11, 0.20f } },
+    { "Tech / Steel Dot Bell", bell, 70, { 0.2f, 40, 0.5f, 0.8f }, { 8.0f, 400, 0.42f, 0.66f, 230 },
+      { metallicRing, 300, 0.40f, 0.05f, 1.00f, 0.64f, 600, 9000 }, { rimshot, 0.40f, 3000, 9, 0.30f }, { -2, 0.03f, 400, 1, 11, 0.30f, tube } },
+    { "Tech / Muted Pipe Bell", bell, 68, { 0, 40, 0.3f, 1.5f }, { 0.8f, 320, 0.60f, 0.92f, 150 },
+      { velvetAir, 50, 0.50f, 0.50f, 0.60f, 0.10f, 900, 6000 }, { mallet, 0.60f, 2600, 9, 0.30f }, { 4.5f } },
+    { "Tech / Floor Pocket Tom", tom, 43, { 0.5f, 150, 0.8f, 2.4f }, { 1.6f, 320, 0.38f, 0.92f, 40 },
+      { snareWires, 90, 0.50f, 0.20f, 0.50f, 0.36f, 200, 2200 }, { mallet, 0.66f, 1300, 10, 0.35f }, { 0, 0.03f, 400, 1, 11, 0.24f, tube } },
+    { "Tech / Low Runner Tom", tom, 40, { 0.9f, 90, 0.9f, 1.8f }, { 5.0f, 230, 0.45f, 0.92f, 36 },
+      { whiteSizzle, 45, 0.50f, 0.50f, 0.50f, 0.20f, 1500, 12000 }, { stick, 0.50f, 2000, 8, 0.40f }, { 3, 0, 400, 1, 11, 0.20f } },
+    { "Tech / Hard Lip Rim", rim, 63, { 0.7f, 10, 1.1f, 0.9f }, { 4.0f, 105, 0.35f, 0.86f, 170 },
+      { whiteSizzle, 90, 0.40f, 0.50f, 0.80f, 0.26f, 500, 8000 }, { laser, 0.42f, 2800, 10, 0.50f }, { -1, 0, 400, 1, 11, 0.45f, hardClip } },
+    { "Tech / Dry Tap Rim", rim, 65, { 0.15f, 8, 0.5f, 1.0f }, { 1.0f, 90, 0.45f, 0.88f, 200 },
+      { whiteSizzle, 20, 0.50f, 0, 0.50f, 0.14f, 500, 4000 }, { rimshot, 0.66f, 1500, 9, 0.25f }, { 5.5f } },
+
+    { "Classic / Downbeat Snare", snare, 52, { 0.9f, 60, 0.6f, 2.0f }, { 3.0f, 250, 0.30f, 0.94f, 70 },
+      { whiteSizzle, 340, 0.30f, 0.10f, 0.70f, 0.50f, 900, 7000 }, { stick, 0.50f, 2900, 6, 0.35f }, { 3, 0.07f, 400, 1, 11, 0.15f } },
+    { "Classic / Paper Head Snare", snare, 55, { 0.1f, 20, 0.5f, 1.0f }, { 1.0f, 150, 0.35f, 0.62f, 140 },
+      { whiteSizzle, 260, 0.30f, 0, 0.60f, 0.86f, 700, 4500 }, { stick, 0.30f, 5200, 4, 0.15f }, { 11 } },
+    { "Classic / Bronze Lip Bell", bell, 64, { 0, 40, 0.10f, 1.0f }, { 5.0f, 700, 0.35f, 0.62f, 130 },
+      { metallicRing, 640, 0.30f, 0, 0.90f, 0.46f, 400, 8000 }, { rimshot, 0.34f, 1700, 12, 0.10f }, { 4.5f, 0.06f } },
+    { "Classic / Vintage Chime", bell, 71, { 0.05f, 200, 0.15f, 1.5f }, { 7.0f, 860, 0.26f, 0.78f, 170 },
+      { whiteSizzle, 700, 0.15f, 0.20f, 0.90f, 0.12f, 1300, 7000 }, { mallet, 0.24f, 2400, 9, 0 }, { -4, 0.10f, 600, 1, 11, 0.35f } },
+    { "Classic / Dusty Rack Tom", tom, 49, { 0.4f, 240, 0.5f, 3.0f }, { 2.6f, 420, 0.25f, 0.84f, 55 },
+      { whiteSizzle, 420, 0.20f, 0, 0.90f, 0.34f, 300, 3200 }, { mallet, 0.40f, 2400, 9, 0.15f }, { -1.5f, 0.06f, 400, 1, 11, 0.24f } },
+    { "Classic / Rubber Head Tom", tom, 43, { 1.0f, 400, 0.3f, 5.0f }, { 0.5f, 520, 0.22f, 0.98f, 40 },
+      { velvetAir, 60, 0.40f, 0.30f, 0.50f, 0, 500, 3500 }, { mallet, 0.14f, 900, 14, 0 }, { 2, 0.02f } },
+    { "Classic / Woodblock Rim", rim, 79, { 0.15f, 10, 0.3f, 1.0f }, { 0.6f, 100, 0.30f, 0.94f, 350 },
+      { velvetAir, 20, 0.50f, 0.50f, 0.40f, 0, 1000, 8000 }, { mallet, 0.40f, 3800, 7, 0.20f }, { 8.5f } },
+    { "Classic / Club Rim", rim, 57, { 0.3f, 12, 0.8f, 1.4f }, { 4.5f, 100, 0.40f, 0.86f, 130 },
+      { snareWires, 130, 0.35f, 0.50f, 0.90f, 0.46f, 500, 9000 }, { rimshot, 0.62f, 1500, 12, 0.35f }, { 2.5f, 0.10f, 260, 1, 11, 0.15f, tube } },
+} };
+
+const juce::StringArray kPlayingSetup{ params::kKeyTracking, params::kMonoMode, params::kClockSync, params::kTempoBpm, params::kTimeSignature,
+                                       params::kRollEnabled, params::kRollRate, params::kRollProbability, params::kRollVelocity, params::kRollAccent,
+                                       params::kRollAccentEvery, params::kBodyVelocity, params::kWireVelocity, params::kClickVelocity,
+                                       params::kBodyPressure, params::kWirePressure, params::kClickPressure, params::kMidiVolume,
+                                       params::kMidiExpression, params::kMidiBrightness, params::kLimiterEnabled, params::kCeiling };
+
 } // namespace
 
 const std::vector<FactoryPreset>& factoryPresets() {
-    static const auto programs = [] {
+    static const std::vector<FactoryPreset> presets = [] {
         std::vector<FactoryPreset> result;
-        result.reserve(bank.size());
-        std::ranges::transform(bank, std::back_inserter(result),
-                               [](const Patch& patch) { return makePreset(patch); });
+        std::ranges::transform(kDesigns, std::back_inserter(result), [](const Design& design) {
+            const auto& [name, drum, root, dive, body, wires, strike, finish] = design;
+            return FactoryPreset{ name, {
+                { params::kVoiceMode, static_cast<float>(drum) }, { params::kRootNote, root },
+                { params::kSweepOctaves, dive.octaves }, { params::kSweepMs, dive.ms },
+                { params::kSnapOctaves, dive.snapOctaves }, { params::kSnapMs, dive.snapMs },
+                { params::kBodyRing, body.ring }, { params::kBodyDecay, body.decayMs }, { params::kBodyShape, body.curve },
+                { params::kBodyLevel, body.level }, { params::kBodyHighPass, body.highPassHz },
+                { params::kWireType, static_cast<float>(wires.type) }, { params::kWireAttack, wires.attackMs },
+                { params::kWireDecay, wires.decayMs }, { params::kWireShape, wires.curve }, { params::kWireTension, wires.tension },
+                { params::kWireWidth, wires.width }, { params::kWireLevel, wires.level },
+                { params::kWireHighPass, wires.highPassHz }, { params::kWireLowPass, wires.lowPassHz },
+                { params::kClickType, static_cast<float>(strike.type) }, { params::kClickLevel, strike.level },
+                { params::kClickHz, strike.hz }, { params::kClickMs, strike.ms }, { params::kClickPunch, strike.punch },
+                { params::kFlamStrokes, finish.flamStrokes }, { params::kFlamSpacing, finish.flamMs },
+                { params::kDistType, static_cast<float>(finish.driveType) }, { params::kDistDrive, finish.drive },
+                { params::kDistMix, 2.0f * finish.drive },
+                { params::kReverbSize, 0.4f }, { params::kReverbDecay, finish.roomMs }, { params::kReverbMix, finish.room },
+                { params::kOutput, finish.outputDb }
+            } };
+        });
         return result;
     }();
-    return programs;
+    return presets;
 }
 
-int firstPresetForFamily(size_t family) noexcept {
-    const auto it = std::ranges::find_if(bank, [family](const Patch& patch) {
-        return patch.family == static_cast<int>(family);
+std::vector<juce::String> factoryNames() {
+    std::vector<juce::String> names;
+    std::ranges::transform(factoryPresets(), std::back_inserter(names), &FactoryPreset::name);
+    return names;
+}
+
+bool isPlayingSetup(const juce::String& id) { return kPlayingSetup.contains(id); }
+
+void apply(const FactoryPreset& preset, juce::AudioProcessorValueTreeState& state, const std::function<bool(const juce::String& id)>& isProtected) {
+    std::ranges::for_each(state.processor.getParameters(), [&](juce::AudioProcessorParameter* entry) {
+        auto* parameter = dynamic_cast<juce::RangedAudioParameter*>(entry);
+        if (parameter == nullptr || isPlayingSetup(parameter->paramID) || isProtected(parameter->paramID)) return;
+        const auto value = std::ranges::find_if(preset.values, [parameter](const auto& saved) { return parameter->paramID == saved.first; });
+        if (value == preset.values.end()) {
+            parameter->setValueNotifyingHost(parameter->getDefaultValue());
+            return;
+        }
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(value->second));
     });
-    return it != bank.end() ? static_cast<int>(std::distance(bank.begin(), it)) : 0;
-}
-
-size_t familyForProgram(int program) noexcept {
-    if (program < 0 || program >= static_cast<int>(bank.size()))
-        return 0;
-    return bank[static_cast<size_t>(program)].family;
-}
-
-void apply(const FactoryPreset& preset, juce::AudioProcessorValueTreeState& state,
-           const std::function<bool(const juce::String&)>& isParamLocked) {
-    for (const auto& [paramId, value] : preset.values) {
-        if (isParamLocked && isParamLocked(paramId))
-            continue;
-        if (auto* param = state.getParameter(paramId))
-            param->setValueNotifyingHost(param->convertTo0to1(value));
-    }
 }
 
 } // namespace opensmacker::presets

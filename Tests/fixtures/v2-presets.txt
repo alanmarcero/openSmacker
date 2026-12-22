@@ -1,0 +1,56 @@
+Uplifting / Backbeat Snare
+Uplifting / Euphoria Snare
+Uplifting / Silver Mesh Snare
+Uplifting / Skyward Snare
+Uplifting / Glass Pin Bell
+Uplifting / Cut Crystal Bell
+Uplifting / Arc Light Chime
+Uplifting / Blue Glass Bell
+Uplifting / Anthem Tom
+Uplifting / Lift Fill Tom
+Uplifting / Upper Rack Tom
+Uplifting / High Skin Tom
+Uplifting / Mainstage Rim
+Uplifting / Pryda Knock
+Uplifting / Bright Rail Rim
+Uplifting / Edge Pop Rim
+Rolling / Shuffle Wire Snare
+Rolling / Pickup Drag Snare
+Rolling / Glass Pair Bell
+Rolling / Quiet Chime
+Rolling / Triplet Tom
+Rolling / Rack Bounce Tom
+Rolling / Clack Pair Rim
+Rolling / Rim Pocket
+Progressive / Wire Brush Snare
+Progressive / Half Time Snare
+Progressive / Tube Choir Bell
+Progressive / Bell Drop
+Progressive / Round Skin Tom
+Progressive / Deep Pair Tom
+Progressive / Side Stick Rim
+Progressive / Hollow Rail Rim
+Psy / Cut Through Snare
+Psy / Taut Skin Snare
+Psy / Signal Key Bell
+Psy / Clockwork Bell
+Psy / Pitch Pocket Tom
+Psy / Dry Circuit Tom
+Psy / Edge Flick Rim
+Psy / Chrome Edge Rim
+Tech / Crossbar Snare
+Tech / Close Mic Snare
+Tech / Steel Dot Bell
+Tech / Muted Pipe Bell
+Tech / Floor Pocket Tom
+Tech / Low Runner Tom
+Tech / Hard Lip Rim
+Tech / Dry Tap Rim
+Classic / Downbeat Snare
+Classic / Paper Head Snare
+Classic / Bronze Lip Bell
+Classic / Vintage Chime
+Classic / Dusty Rack Tom
+Classic / Rubber Head Tom
+Classic / Woodblock Rim
+Classic / Club Rim

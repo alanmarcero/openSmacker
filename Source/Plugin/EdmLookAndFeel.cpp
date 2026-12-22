@@ -1,190 +1,151 @@
 #include "EdmLookAndFeel.h"
+
 #include "Theme.h"
 
-namespace opensmacker::ui {
+#include <algorithm>
+#include <cmath>
 
+namespace opensmacker::ui {
 namespace {
 
-constexpr float kArcThickness = 2.8f;
-constexpr float kCornerRadius = 5.0f;
-constexpr float kControlFontSize = 14.0f;
-constexpr float kToggleLightSize = 9.0f;
-constexpr float kToggleLightInset = 14.0f;
+constexpr float kCorner = 7.0f;
+constexpr float kDisabledAlpha = 0.4f;
+constexpr const char* kTabPrefix = "page_";
 
 } // namespace
 
+void strokeArc(juce::Graphics& g, juce::Point<float> centre, float radius, float fromAngle, float toAngle) {
+    juce::Path arc;
+    arc.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, fromAngle, toAngle, true);
+    g.strokePath(arc, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
 EdmLookAndFeel::EdmLookAndFeel() {
-    setColour(juce::ResizableWindow::backgroundColourId, theme::kBackground);
+    setColour(juce::ResizableWindow::backgroundColourId, theme::kInk);
     setColour(juce::Label::textColourId, theme::kText);
     setColour(juce::Slider::textBoxTextColourId, theme::kText);
-    setColour(juce::Slider::textBoxOutlineColourId, theme::kPanelEdge);
-    setColour(juce::Slider::textBoxBackgroundColourId, theme::kInk);
-    setColour(juce::Slider::textBoxHighlightColourId, theme::kTrack);
-    setColour(juce::ComboBox::backgroundColourId, theme::kKnobBody);
+    setColour(juce::Slider::textBoxHighlightColourId, theme::kCyan.withAlpha(0.3f));
+    setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    setColour(juce::Slider::textBoxBackgroundColourId, theme::kField);
+    setColour(juce::ComboBox::backgroundColourId, theme::kSteel);
     setColour(juce::ComboBox::textColourId, theme::kText);
-    setColour(juce::ComboBox::arrowColourId, theme::kApricot);
-    setColour(juce::PopupMenu::backgroundColourId, theme::kPanel);
+    setColour(juce::ComboBox::arrowColourId, theme::kCyan);
+    setColour(juce::ScrollBar::thumbColourId, theme::kEdge.brighter(0.25f));
+    setColour(juce::TextEditor::backgroundColourId, theme::kInk);
+    setColour(juce::TextEditor::textColourId, theme::kText);
+    setColour(juce::TextEditor::outlineColourId, theme::kEdge);
+    setColour(juce::TextEditor::focusedOutlineColourId, theme::kCyan);
+    setColour(juce::ListBox::backgroundColourId, theme::kInk);
+    setColour(juce::TabbedComponent::outlineColourId, theme::kEdge);
+    setColour(juce::TabbedButtonBar::tabOutlineColourId, theme::kEdge);
+    setColour(juce::PopupMenu::backgroundColourId, theme::kSteel);
     setColour(juce::PopupMenu::textColourId, theme::kText);
-    setColour(juce::PopupMenu::highlightedBackgroundColourId, theme::kTrack);
-    setColour(juce::PopupMenu::highlightedTextColourId, theme::kText);
-    setColour(juce::TextButton::buttonColourId, theme::kKnobBody);
-    setColour(juce::TextButton::textColourOffId, theme::kTextDim);
-    setColour(juce::TextButton::textColourOnId, theme::kBackground);
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, theme::kCyan);
+    setColour(juce::PopupMenu::highlightedTextColourId, theme::kInk);
+    setColour(juce::TextButton::buttonColourId, theme::kSteel);
+    setColour(juce::TextButton::textColourOffId, theme::kText);
+    setColour(juce::TextButton::textColourOnId, theme::kInk);
+    setColour(juce::TooltipWindow::backgroundColourId, theme::kSteel.brighter(0.1f));
+    setColour(juce::TooltipWindow::textColourId, theme::kText);
 }
 
-void EdmLookAndFeel::drawRotarySlider(
-    juce::Graphics& g,
-    int x,
-    int y,
-    int width,
-    int height,
-    float sliderPos,
-    float startAngle,
-    float endAngle,
-    juce::Slider& slider) {
-    const auto accent = slider.findColour(juce::Slider::rotarySliderFillColourId);
-    const float opacity = slider.isEnabled() ? 1.0f : theme::kInactiveOpacity;
-    const auto bounds = juce::Rectangle<int>(x, y, width, height).toFloat().reduced(1.5f);
-    const float radius = std::min(34.0f, 0.5f * std::min(bounds.getWidth(), bounds.getHeight()));
-    if (radius < 5.0f) return;
-    const auto centre = bounds.getCentre();
-    const float arcRadius = radius - kArcThickness;
-    const float valueAngle = startAngle + sliderPos * (endAngle - startAngle);
-    const bool isBipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0;
-    const float originAngle = isBipolar
-        ? startAngle + static_cast<float>(slider.valueToProportionOfLength(0.0)) * (endAngle - startAngle)
-        : startAngle;
-    const auto stroke = juce::PathStrokeType(kArcThickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+void EdmLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height, float position,
+                                      float startAngle, float endAngle, juce::Slider& slider) {
+    const auto area = juce::Rectangle<int>(x, y, width, height).toFloat().reduced(4.0f);
+    const auto centre = area.getCentre();
+    const float radius = std::max(4.0f, std::min(area.getWidth(), area.getHeight()) * 0.5f - 4.0f);
+    const float arcStart = slider.getProperties()[kArcStart];
+    const float angle = std::lerp(startAngle, endAngle, position);
 
-    juce::Path track;
-    track.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, startAngle, endAngle, true);
-    g.setColour(theme::kTrack.withMultipliedAlpha(opacity));
-    g.strokePath(track, stroke);
+    g.setColour(theme::kEdge);
+    strokeArc(g, centre, radius, startAngle, endAngle);
+    g.setColour(slider.findColour(juce::Slider::rotarySliderFillColourId));
+    strokeArc(g, centre, radius, std::lerp(startAngle, endAngle, arcStart), angle);
 
-    if (std::abs(valueAngle - originAngle) > 1e-3f) {
-        juce::Path value;
-        value.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, originAngle, valueAngle, true);
-        g.setColour(accent.withMultipliedAlpha(opacity));
-        g.strokePath(value, stroke);
-    }
-
-    const float bodyRadius = arcRadius - kArcThickness - 1.5f;
-    const auto body = juce::Rectangle<float>(bodyRadius * 2.0f, bodyRadius * 2.0f).withCentre(centre);
-    g.setColour(theme::kKnobBody.brighter(0.10f).withMultipliedAlpha(opacity));
-    g.fillEllipse(body);
-    const auto tip = centre.getPointOnCircumference(bodyRadius - 2.0f, valueAngle);
-    const auto tail = centre.getPointOnCircumference(bodyRadius * 0.34f, valueAngle);
-    g.setColour(theme::kText.withMultipliedAlpha(opacity));
-    g.drawLine({ tail, tip }, 2.2f);
+    const float capRadius = std::max(2.0f, radius - 5.5f);
+    const auto cap = juce::Rectangle<float>(2.0f * capRadius, 2.0f * capRadius).withCentre(centre);
+    g.setColour(juce::Colours::black.withAlpha(0.28f));
+    g.fillEllipse(cap.translated(0.0f, 2.0f));
+    g.setGradientFill({ theme::kSteel.brighter(0.2f), cap.getTopLeft(), theme::kInk, cap.getBottomRight(), false });
+    g.fillEllipse(cap);
+    g.setColour(theme::kEdge);
+    g.drawEllipse(cap, 1.0f);
     if (slider.hasKeyboardFocus(true)) {
-        g.setColour(theme::kLilac.withAlpha(0.8f));
-        g.drawRoundedRectangle(bounds.reduced(1.0f), 5.0f, 1.2f);
+        g.setColour(theme::kCyan);
+        g.drawEllipse(cap.expanded(2.0f), 1.5f);
     }
+    g.setColour(theme::kText);
+    g.drawLine({ centre.getPointOnCircumference(capRadius * 0.15f, angle), centre.getPointOnCircumference(capRadius * 0.78f, angle) }, 1.7f);
 }
 
-void EdmLookAndFeel::drawComboBox(
-    juce::Graphics& g,
-    int width,
-    int height,
-    bool,
-    int,
-    int,
-    int,
-    int,
-    juce::ComboBox& box) {
-    const auto bounds = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(0.5f);
-    const float opacity = box.isEnabled() ? 1.0f : theme::kInactiveOpacity;
-    g.setColour(box.findColour(juce::ComboBox::backgroundColourId).withMultipliedAlpha(opacity));
-    g.fillRoundedRectangle(bounds, kCornerRadius);
-    g.setColour(theme::kPanelEdge.withMultipliedAlpha(opacity));
-    g.drawRoundedRectangle(bounds, kCornerRadius, 1.0f);
+void EdmLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box) {
+    const auto bounds = juce::Rectangle<int>(width, height).toFloat().reduced(0.5f);
+    g.setColour(box.findColour(juce::ComboBox::backgroundColourId));
+    g.fillRoundedRectangle(bounds, kCorner);
 
-    const auto arrowZone = juce::Rectangle<float>(static_cast<float>(width) - 20.0f, 0.0f, 16.0f, static_cast<float>(height));
-    juce::Path arrow;
-    arrow.startNewSubPath(arrowZone.getX() + 3.0f, arrowZone.getCentreY() - 2.0f);
-    arrow.lineTo(arrowZone.getCentreX(), arrowZone.getCentreY() + 3.0f);
-    arrow.lineTo(arrowZone.getRight() - 3.0f, arrowZone.getCentreY() - 2.0f);
-    g.setColour(box.findColour(juce::ComboBox::arrowColourId).withMultipliedAlpha(opacity));
-    g.strokePath(arrow, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    if (box.hasKeyboardFocus(true)) {
-        g.setColour(theme::kLilac);
-        g.drawRoundedRectangle(bounds.reduced(0.5f), kCornerRadius, 1.4f);
-    }
+    const float strength = box.isMouseOver(true) ? 0.9f : 0.55f;
+    const auto outline = box.findColour(juce::ComboBox::outlineColourId).withAlpha(strength);
+    g.setColour(box.hasKeyboardFocus(true) ? theme::kCyan : outline);
+    g.drawRoundedRectangle(bounds, kCorner, 1.0f);
+
+    const auto arrow = bounds.withLeft(bounds.getRight() - 19.0f).withSizeKeepingCentre(9.0f, 6.0f);
+    juce::Path triangle;
+    triangle.addTriangle(arrow.getTopLeft(), arrow.getTopRight(), { arrow.getCentreX(), arrow.getBottom() });
+    g.setColour(box.findColour(juce::ComboBox::arrowColourId));
+    g.fillPath(triangle);
 }
 
 void EdmLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label) {
-    label.setBounds(7, 1, box.getWidth() - 30, box.getHeight() - 2);
+    label.setBounds(8, 0, box.getWidth() - 25, box.getHeight());
     label.setFont(getComboBoxFont(box));
 }
 
-void EdmLookAndFeel::drawButtonBackground(
-    juce::Graphics& g,
-    juce::Button& button,
-    const juce::Colour& backgroundColour,
-    bool isHighlighted,
-    bool isDown) {
-    auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
-    const auto onColour = button.findColour(juce::TextButton::buttonOnColourId);
+void EdmLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&, bool isHighlighted, bool isDown) {
+    const float alpha = button.isEnabled() ? 1.0f : kDisabledAlpha;
     const bool isOn = button.getToggleState();
-    const float opacity = button.isEnabled() ? 1.0f : theme::kInactiveOpacity;
+    const bool isFocused = button.hasKeyboardFocus(true);
+    const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
 
-    if (isOn) {
-        g.setColour(onColour.withAlpha(0.25f * opacity));
-        g.fillRoundedRectangle(bounds.expanded(2.0f), kCornerRadius + 1.0f);
+    if (button.getComponentID().startsWith(kTabPrefix)) {
+        const float fill = isHighlighted ? 1.0f : 0.0f;
+        const float line = isOn || isFocused ? 1.0f : 0.0f;
+        g.setColour(theme::kSteel.withAlpha(fill));
+        g.fillRoundedRectangle(bounds, kCorner);
+        g.setColour(theme::kCyan.withAlpha(line));
+        g.fillRoundedRectangle(bounds.reduced(8.0f, 0.0f).removeFromBottom(3.0f), 1.5f);
+        return;
     }
 
-    const auto baseColour = isOn ? onColour : backgroundColour;
-    const auto fill = isDown ? baseColour.darker(0.2f) : (isHighlighted ? baseColour.brighter(0.18f) : baseColour);
-
-    g.setColour(fill.withMultipliedAlpha(opacity));
-    g.fillRoundedRectangle(bounds, kCornerRadius);
-    g.setColour((isOn ? onColour.brighter(0.6f) : theme::kPanelEdge.brighter(0.1f)).withMultipliedAlpha(opacity));
-    g.drawRoundedRectangle(bounds, kCornerRadius, 1.2f);
-    // The light tells an off toggle from a push button.
-    if (button.getClickingTogglesState()) {
-        const auto light = juce::Rectangle<float>(kToggleLightSize, kToggleLightSize)
-            .withCentre({ bounds.getX() + kToggleLightInset, bounds.getCentreY() });
-        g.setColour((isOn ? theme::kText : theme::kInk).withMultipliedAlpha(opacity));
-        g.fillEllipse(light);
-        g.setColour((isOn ? theme::kText : theme::kTextDim).withMultipliedAlpha(opacity));
-        g.drawEllipse(light, 1.0f);
-    }
-    if (button.hasKeyboardFocus(true)) {
-        g.setColour(theme::kLilac);
-        g.drawRoundedRectangle(bounds.reduced(0.5f), kCornerRadius, 1.4f);
-    }
+    const float lift = (isHighlighted ? 0.07f : 0.0f) + (isDown ? 0.05f : 0.0f);
+    const auto accent = button.findColour(juce::TextButton::buttonOnColourId);
+    const auto fill = button.findColour(isOn ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId);
+    const auto edge = isOn || isHighlighted ? accent : theme::kEdge;
+    g.setColour(fill.brighter(lift).withMultipliedAlpha(alpha));
+    g.fillRoundedRectangle(bounds, kCorner);
+    g.setColour((isFocused ? theme::kCyan : edge).withMultipliedAlpha(alpha));
+    g.drawRoundedRectangle(bounds, kCorner, isFocused ? 1.8f : 1.0f);
 }
 
-void EdmLookAndFeel::drawButtonText(
-    juce::Graphics& g,
-    juce::TextButton& button,
-    bool,
-    bool) {
-    const auto colourId = button.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId;
-    const float opacity = button.isEnabled() ? 1.0f : theme::kInactiveOpacity;
-    auto area = button.getLocalBounds().reduced(4, 2);
-    if (button.getClickingTogglesState())
-        area.removeFromLeft(18);
-    g.setColour(button.findColour(colourId).withMultipliedAlpha(opacity));
-    g.setFont(juce::FontOptions(kControlFontSize, juce::Font::bold));
-    g.drawText(button.getButtonText(), area, juce::Justification::centred, true);
+void EdmLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) {
+    const float alpha = button.isEnabled() ? 1.0f : kDisabledAlpha;
+    const bool isOn = button.getToggleState();
+    const auto colour = button.findColour(isOn ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId);
+    const bool isOpenTab = isOn && button.getComponentID().startsWith(kTabPrefix);
+    g.setColour((isOpenTab ? theme::kCyan : colour).withMultipliedAlpha(alpha));
+    // The patch library has lower buttons.
+    g.setFont(juce::FontOptions(std::min(kControlFont, 0.5f * static_cast<float>(button.getHeight())), juce::Font::bold));
+    g.drawFittedText(button.getButtonText(), button.getLocalBounds().reduced(4, 0), juce::Justification::centred, 1);
 }
 
-juce::Font EdmLookAndFeel::getComboBoxFont(juce::ComboBox&) {
-    return juce::FontOptions(kControlFontSize);
-}
-
-juce::Font EdmLookAndFeel::getPopupMenuFont() {
-    return juce::FontOptions(kControlFontSize);
-}
+juce::Font EdmLookAndFeel::getComboBoxFont(juce::ComboBox&) { return juce::FontOptions(kControlFont); }
+juce::Font EdmLookAndFeel::getPopupMenuFont() { return juce::FontOptions(13.0f); }
 
 juce::Label* EdmLookAndFeel::createSliderTextBox(juce::Slider& slider) {
-    auto* l = LookAndFeel_V4::createSliderTextBox(slider);
-    l->setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    l->setJustificationType(juce::Justification::centred);
-    l->setColour(juce::Label::backgroundColourId, slider.findColour(juce::Slider::textBoxBackgroundColourId));
-    l->setColour(juce::Label::outlineColourId, slider.findColour(juce::Slider::textBoxOutlineColourId));
-    return l;
+    auto* label = LookAndFeel_V4::createSliderTextBox(slider);
+    label->setFont(juce::FontOptions(12.5f, juce::Font::bold));
+    label->setJustificationType(juce::Justification::centred);
+    label->setBorderSize({ 1, 2, 1, 2 });
+    return label;
 }
 
 } // namespace opensmacker::ui

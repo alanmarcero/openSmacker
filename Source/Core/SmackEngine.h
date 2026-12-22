@@ -1,291 +1,194 @@
 #pragma once
 
-#include "SmackSynth.h"
 #include "Effects.h"
-#include <algorithm>
-#include <atomic>
-#include <cstdint>
+#include "HitPool.h"
+
+#include <bitset>
+#include <limits>
 #include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
 namespace opensmacker::core {
 
-struct Transport {
-    double bpm = 138.0;
-    std::optional<double> ppqPosition;
-    double beatsPerBar = 4.0;
-    bool isPlaying = true;
-};
-
-struct MidiTrigger {
-    int sampleOffset = 0;
-    int noteNumber = 69; // A4
+struct NoteOn {
+    int sample = 0;
+    int note = 57;
     float velocity = 1.0f;
-    bool audition = false;
+    int channel = 1;
+    // Plays the root note once, even in Hold mode.
+    bool isAudition = false;
+
+    bool operator==(const NoteOn&) const noexcept = default;
+};
+
+struct NoteOff {
+    int sample = 0;
+    int note = 57;
     int channel = 1;
 };
 
-struct MidiNoteOff {
-    int sampleOffset = 0;
-    int noteNumber = 69;
-    int channel = 1;
-};
-
-struct MidiCcEvent {
-    int sampleOffset = 0;
+struct ControlChange {
+    int sample = 0;
     int controller = 0;
     int value = 0;
+};
+
+struct Pressure {
+    int sample = 0;
+    // Empty for channel pressure.
+    std::optional<int> note;
     int channel = 1;
+    float amount = 0.0f;
 };
 
-struct MidiPressureEvent {
-    int sampleOffset = 0;
-    int channel = 1;
-    int noteNumber = -1;
-    int value = 0;
-    bool polyphonic = false;
+struct PitchBend {
+    int sample = 0;
+    float semitones = 0.0f;
 };
 
-// The last note or roll step the engine received. voice is the preset's voice.
-struct LastTrigger {
-    int note = -1;
-    int voice = -1;
-    float velocity = 1.0f;
-    bool audition = false;
+using InputEvent = std::variant<NoteOn, NoteOff, ControlChange, Pressure, PitchBend>;
+
+struct Transport {
+    double bpm = 120.0;
+    // Without a host position the engine counts beats itself.
+    std::optional<double> ppq;
+    double beatsPerBar = 4.0;
+    bool isPlaying = false;
+
+    bool operator==(const Transport&) const noexcept = default;
 };
 
-struct LayerOutputChannels {
-    float* bodyLeft = nullptr;
-    float* bodyRight = nullptr;
-    float* wireLeft = nullptr;
-    float* wireRight = nullptr;
-    float* transientLeft = nullptr;
-    float* transientRight = nullptr;
+struct LayerSettings {
+    float level = 0.8f;
+    float highPassHz = 20.0f;
+    float lowPassHz = 20000.0f;
+    float velocityDepth = 1.0f;
+    float pressureDepth = 0.0f;
+
+    bool operator==(const LayerSettings&) const noexcept = default;
 };
 
-struct SmackWavVoice {
-    std::vector<float> left;
-    std::vector<float> right;
-    std::array<StereoLayerBuffer, 3> layers;
-};
+struct RollSettings {
+    bool isEnabled = false;
+    double stepBeats = 0.25;
+    float probability = 1.0f;
+    float velocity = 0.35f;
+    float accentVelocity = 0.85f;
+    int accentEvery = 4;
 
-struct SmackEffectSettings {
-    DistortionType distType = DistortionType::Tape;
-    float distDrive = 0.14f;       // 0..1
-    float distTone = 0.0f;         // -1..+1
-    float distMix = 0.22f;         // 0..1
-    bool distPreSum = true;
-
-    CompressorSettings compressor{};
-    LimiterSettings limiter{};
-
-    ReverseSyncMode reverseMode = ReverseSyncMode::Off;
-    float reverseMix = 0.5f;       // 0..1
-    float echoMix = 0.0f;          // 0..1 tempo-synced stereo slapback echo
-
-    ThreeBandEqSettings eq{};
-    float stereoWidth = 1.0f;      // 0..2
-    float outputGainDb = 0.0f;     // -36..+12 dB
+    bool operator==(const RollSettings&) const noexcept = default;
 };
 
 struct EngineSettings {
-    SmackSynthSettings synth{};
-    SmackEffectSettings effects{};
-    bool useLegacyCcVolume = true;
-    bool useLegacyCcBrightness = true;
-    float keyTracking = 1.0f;      // 0 = root pitch, 1 = follow the MIDI note
-    bool lockIn = false;           // Lock in rendered WAV buffer
-    bool bypass = false;
-    bool rollEnabled = false;
-    int rollSubdivision = 16;
-    int rollAccentEvery = 4;
-    float rollProbability = 1.0f;
-    float rollVelocity = 0.35f;
-    float rollAccentVelocity = 0.85f;
-    int rollNote = 69;
-    int midiCcForBody = 20;
-    int midiCcForWire = 21;
-    int midiCcForTransient = 22;
+    VoiceSettings voice;
+    int rootNote = 57;
+    float keyTracking = 1.0f;
+    float masterTuneCents = 0.0f;
+    std::array<LayerSettings, kNumLayers> layers{};
+    FlamSettings flam;
+    RollSettings roll;
+    EffectSettings effects;
+    bool holdNotes = false;
+    bool monoMode = false;
+    bool zeroLatency = false;
+    float midiVolume = 1.0f;
+    float midiExpression = 1.0f;
+    float midiBrightness = 1.0f;
+    std::bitset<128> assignedControllers;
+    // The caller keeps it alive for the whole block.
+    const FrozenHit* frozen = nullptr;
+
+    bool operator==(const EngineSettings&) const noexcept = default;
 };
 
-class SmackWavCache {
+// Applies an assigned controller at the sample where it arrives.
+struct ControllerHook {
+    void* context = nullptr;
+    void (*apply)(void* context, int controller, int value, EngineSettings& settings) noexcept = nullptr;
+};
+
+struct OutputBuffers {
+    std::span<float> left;
+    std::span<float> right;
+    // Null for a layer output that the host does not use.
+    StemPointers layers{};
+};
+
+[[nodiscard]] double trackedFrequencyHz(int note, const EngineSettings& settings) noexcept;
+
+class LayerBus {
 public:
-    static constexpr size_t kMaxWavBytes = 200u * 1024u * 1024u;
-    static constexpr size_t kMaxWavFrames = 384000u * 8u;
-
-    void clear() noexcept;
-    void capture(const std::vector<float>& left, const std::vector<float>& right, double sampleRate);
-    [[nodiscard]] bool isLocked() const noexcept { return isLocked_; }
-    [[nodiscard]] double sampleRate() const noexcept { return sampleRate_; }
-    [[nodiscard]] const std::vector<float>& left() const noexcept { return voices_[primaryVoiceIndex_].left; }
-    [[nodiscard]] const std::vector<float>& right() const noexcept { return voices_[primaryVoiceIndex_].right; }
-    [[nodiscard]] const SmackWavVoice& voice(VoiceMode mode) const noexcept;
-
-    [[nodiscard]] std::vector<uint8_t> toWavBytes() const;
-    [[nodiscard]] std::vector<uint8_t> toBankWavBytes() const;
-    bool fromWavBytes(const std::vector<uint8_t>& wavBytes);
+    void prepare(double sampleRate) noexcept;
+    // The next block starts at its settings without a glide.
+    void reset() noexcept;
+    void process(std::span<float> left, std::span<float> right, const LayerSettings& settings) noexcept;
 
 private:
-    friend class SmackEngine;
-
-    void reserveFrames(size_t frames);
-    void beginCapture() noexcept;
-    [[nodiscard]] SmackWavVoice& writableVoice(size_t voiceIndex) noexcept;
-    [[nodiscard]] bool finishCapture(double sampleRate, VoiceMode primaryVoice = VoiceMode::DanceSnare) noexcept;
-    void captureVoices(std::array<SmackWavVoice, 4>&& voices, double sampleRate,
-        VoiceMode primaryVoice = VoiceMode::DanceSnare);
-    void setPrimaryVoice(VoiceMode mode) noexcept {
-        primaryVoiceIndex_ = static_cast<size_t>(std::clamp(static_cast<int>(mode), 0, 3));
-    }
-
-    bool isLocked_ = false;
     double sampleRate_ = 48000.0;
-    size_t primaryVoiceIndex_ = 0;
-    std::array<SmackWavVoice, 4> voices_;
+    dsp::Glide level_;
+    std::array<dsp::Svf, 2> highPass_{};
+    std::array<dsp::Svf, 2> lowPass_{};
+    float highPassHz_ = 0.0f;
+    float lowPassHz_ = 0.0f;
+    bool isPrimed_ = false;
 };
 
 class SmackEngine {
 public:
-    static constexpr int kLatencySamples = 0;
-    static constexpr uint32_t kMaxPreparationSamplesPerCallback = 256;
+    static constexpr int kLatencySamples = PeakLimiter::kLatency;
 
     void prepare(double sampleRate);
-    void reset() noexcept;
     void panic() noexcept;
-    void allNotesOff(const EngineSettings& settings) noexcept;
-    void setSustain(bool down, const EngineSettings& settings) noexcept;
+    void process(const EngineSettings& settings, const Transport& transport, std::span<const InputEvent> events,
+                 const OutputBuffers& output, const ControllerHook& hook = {}) noexcept;
 
-    void process(
-        const EngineSettings& settings,
-        const Transport& transport,
-        std::span<const MidiTrigger> midiTriggers,
-        float* const* channels,
-        int numChannels,
-        int numSamples,
-        std::span<const MidiCcEvent> controlChanges = {},
-        std::span<const MidiPressureEvent> pressureChanges = {},
-        LayerOutputChannels layerOutputs = {},
-        std::span<const MidiNoteOff> noteOffs = {}) noexcept;
-
-    void lockCurrentSmack(const EngineSettings& settings);
-    // Renders the same Lock In hit the audio thread would capture, on this engine.
-    void renderLockedHitOffline(const EngineSettings& settings);
-    void unlockSmack() noexcept;
-    bool restoreLockedWav(const std::vector<uint8_t>& wavBytes,
-        VoiceMode primaryVoice = VoiceMode::DanceSnare);
-
-    [[nodiscard]] bool isSmackLocked() const noexcept { return lockedState_.load(std::memory_order_acquire); }
-    [[nodiscard]] const SmackWavCache& wavCache() const noexcept { return wavCache_; }
-    // For the editor thread. Returns false when no hit is stored or the audio thread holds the cache.
-    bool copyStoredVoice(VoiceMode mode, std::vector<float>& left, std::vector<float>& right, double& sampleRate) const;
-    [[nodiscard]] const LastTrigger& lastTrigger() const noexcept { return lastTrigger_; }
-
-    [[nodiscard]] float currentPeak() const noexcept { return currentPeak_; }
-    [[nodiscard]] float currentBeatPhase() const noexcept { return currentBeatPhase_; }
-    [[nodiscard]] float currentSmackProgress() const noexcept { return currentSmackProgress_; }
-    [[nodiscard]] uint32_t triggerSerial() const noexcept { return triggerSerial_; }
-    [[nodiscard]] bool isReversing() const noexcept { return isReversing_; }
-    [[nodiscard]] uint64_t lastReverseRenderSamples() const noexcept { return lastReverseRenderSamples_; }
-    [[nodiscard]] uint64_t maxReverseSamplesPerHit() const noexcept { return reverseSource_.left.capacity(); }
-    [[nodiscard]] int reverseDurationSamples() const noexcept { return reverseDuration_; }
-    [[nodiscard]] int reverseSourceFrames() const noexcept { return reverseSourceFrames_; }
-    [[nodiscard]] uint32_t lastCallbackPreparationSamples() const noexcept { return lastCallbackPreparationSamples_; }
-    [[nodiscard]] uint32_t maxCallbackPreparationSamples() const noexcept { return maxCallbackPreparationSamples_; }
+    [[nodiscard]] bool isReversing() const noexcept { return pool_.isReversing(); }
+    [[nodiscard]] double remainingTailSeconds() const noexcept;
+    [[nodiscard]] double beatPosition() const noexcept { return beat_; }
 
 private:
-    void triggerSmack(
-        const EngineSettings& settings,
-        double samplePpq,
-        double bpm,
-        double beatsPerBar,
-        float velocity,
-        int semitoneOffset,
-        bool audition,
-        int noteNumber,
-        int channel,
-        bool oneShot = false,
-        bool canUseWavCache = true) noexcept;
-    void beginLockCapture(const EngineSettings& settings, bool allowAllocate = false);
-    void acquireCacheLock() const noexcept;
-    void unlockSmackLocked() noexcept;
-    [[nodiscard]] uint32_t advanceLockCapture(uint32_t sampleBudget) noexcept;
-    [[nodiscard]] uint32_t advanceReversePreparation(uint32_t sampleBudget) noexcept;
-    void startReversePreparation(const SmackSynthSettings& triggerSettings, float velocity,
-        int semitoneOffset, int duration) noexcept;
+    static constexpr int kChunk = 64;
+
+    // The last values of the controllers with a fixed role.
+    struct Controllers {
+        float volume = 1.0f;
+        float expression = 1.0f;
+        float brightness = 1.0f;
+        float bendSemitones = 0.0f;
+        bool isReverseCued = false;
+    };
+
+    void handle(const InputEvent& event, const ControllerHook& hook) noexcept;
+    void renderUntil(int end, const OutputBuffers& output) noexcept;
+    void renderChunk(int count, const OutputBuffers& output) noexcept;
+    void resetEffects() noexcept;
 
     double sampleRate_ = 48000.0;
-    double fallbackPpq_ = 0.0;
-    bool previousLockState_ = false;
-
-    SmackSynth synth_;
-    SmackSynth captureSynth_;
-    SmackSynth reverseSynth_;
-    DistortionShaper distL_;
-    DistortionShaper distR_;
-    DistortionShaper wireDistL_;
-    DistortionShaper wireDistR_;
-    ThreeBandEq eq_;
-    StereoCompressor compressor_;
-    BrickwallLimiter limiter_;
-    std::vector<float> echoBufferL_;
-    std::vector<float> echoBufferR_;
-    size_t echoWriteIndex_ = 0;
-
-    SmackWavCache wavCache_;
-    std::atomic<bool> lockedState_{ false };
-    // copyStoredVoice, restoreLockedWav, unlockSmack, and process synchronize wavCache_ via cacheBusy_.
-    mutable std::atomic<bool> cacheBusy_{ false };
-    LastTrigger lastTrigger_{};
-    double wavPlayPosition_ = -1.0;
-    float wavVelocity_ = 1.0f;
-
-    SmackWavVoice reverseSource_;
-    int reversePlayHead_ = -1;
-    int reverseDuration_ = 0;
-    int reverseSourceFrames_ = 0;
-    bool isReversing_ = false;
-    bool reverseUsesCache_ = false;
-    bool reversePreparationActive_ = false;
-
-    EngineSettings captureSettings_{};
-    int captureVoiceIndex_ = 0;
-    bool captureVoiceStarted_ = false;
-    bool lockCaptureActive_ = false;
-    std::array<DistortionShaper, 4> captureDistL_{};
-    std::array<DistortionShaper, 4> captureDistR_{};
-    std::array<DistortionShaper, 4> captureWireDistL_{};
-    std::array<DistortionShaper, 4> captureWireDistR_{};
-    std::array<ThreeBandEq, 4> captureEq_{};
-    std::array<StereoCompressor, 4> captureCompressors_{};
-    std::array<BrickwallLimiter, 4> captureLimiters_{};
-    SmackSynthSettings reverseSettings_{};
-    int reverseRequestDuration_ = 0;
-
-    float ccVolume_ = 1.0f;
-    float ccBrightness_ = 1.0f;
-    float ccBodyGain_ = 1.0f;
-    float ccWireGain_ = 1.0f;
-    float ccTransientGain_ = 1.0f;
-    std::array<float, 16> channelPressure_{};
-    float activePressure_ = 0.0f;
-    int activeNote_ = -1;
-    int activeChannel_ = 1;
-    bool sustainDown_ = false;
-    bool sustainPendingNoteOff_ = false;
-    int sustainPendingNote_ = -1;
-    int sustainPendingChannel_ = 1;
-    VoiceMode activeVoiceMode_ = VoiceMode::DanceSnare;
-    int64_t lastRollStep_ = 0;
-    bool hasRollStep_ = false;
-
-    float currentPeak_ = 0.0f;
-    float currentBeatPhase_ = 0.0f;
-    float currentSmackProgress_ = 1.0f;
-    uint32_t triggerSerial_ = 0;
-    uint64_t lastReverseRenderSamples_ = 0;
-    uint32_t lastCallbackPreparationSamples_ = 0;
-    uint32_t maxCallbackPreparationSamples_ = 0;
+    EngineSettings live_{};
+    HitPool pool_;
+    std::array<LayerBus, kNumLayers> buses_{};
+    std::array<std::array<float, kChunk>, kNumStems> stems_{};
+    std::array<std::array<float, kLatencySamples>, kNumStems> layerDelays_{};
+    EffectsRack rack_;
+    PeakLimiter limiter_;
+    double beat_ = 0.0;
+    double bpm_ = 120.0;
+    double beatsPerBar_ = 4.0;
+    double lastRollPpq_ = std::numeric_limits<double>::lowest();
+    int64_t effectTailSamples_ = 0;
+    uint32_t hitCount_ = 0;
+    int position_ = 0;
+    size_t delayIndex_ = 0;
+    Controllers controllers_;
+    bool isPlaying_ = false;
+    bool isIdle_ = true;
 };
+
+inline constexpr double kLongestHitSeconds = 8.0;
+
+// Left and right, until the tail is silent. In Hold mode the key stays down for the attack and the decay.
+[[nodiscard]] std::array<std::vector<float>, 2> renderHit(EngineSettings settings, const Transport& transport, const NoteOn& strike, double sampleRate);
 
 } // namespace opensmacker::core

@@ -1,35 +1,23 @@
 #pragma once
 
-#include <juce_data_structures/juce_data_structures.h>
-#include <functional>
+#include <juce_core/juce_core.h>
+
+#include <array>
 
 namespace suite {
 
-// Two full sound snapshots. Switching stores the live sound in the slot you
-// leave, then recalls the other slot. Both slots start as the same sound.
+// Two full plugin-state slots. The active slot tracks the live sound.
 class AbCompare {
 public:
-    using Snapshot = juce::ValueTree;
-    using Capture = std::function<Snapshot()>;
-    using Restore = std::function<void(const Snapshot&)>;
-
-    void arm(const Snapshot& state);
+    void seed(const juce::MemoryBlock& state);
+    void setSlot(int slot, const juce::MemoryBlock& state);
+    [[nodiscard]] const juce::MemoryBlock& slot(int index) const noexcept;
     [[nodiscard]] int active() const noexcept { return active_; }
-    [[nodiscard]] bool isArmed() const noexcept { return armed_; }
-
-    void select(int slot, const Capture& capture, const Restore& restore);
-    void copy(int from, int to, const Capture& capture, const Restore& restore);
-
-    void writeProperties(juce::ValueTree& dest) const;
-    [[nodiscard]] bool readProperties(const juce::ValueTree& source);
+    void setActive(int slot) noexcept { active_ = slot == 0 ? 0 : 1; }
 
 private:
-    void ensureArmed(const Capture& capture);
-    [[nodiscard]] static int clampSlot(int slot) noexcept { return slot == 0 ? 0 : 1; }
-
-    Snapshot slots_[2];
+    std::array<juce::MemoryBlock, 2> slots_{};
     int active_ = 0;
-    bool armed_ = false;
 };
 
 } // namespace suite

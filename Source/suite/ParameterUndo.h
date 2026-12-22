@@ -1,53 +1,77 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+
 #include <array>
 #include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace suite {
 
-// Groups parameter edits into single undo steps. Gesture begin/end (slider drags,
-// button clicks) is one step. Other message-thread edits are held and committed
-// together the next time undo state is queried or a new gesture starts, so a
-// preset load becomes one step. Each A/B slot keeps its own history.
+struct EditContext {
+    int program = 0;
+    bool custom = false;
+    juce::String presetName;
+    bool edited = false;
+    // Sound data that no parameter holds, such as a frozen hit.
+    std::shared_ptr<const void> attachment;
+};
+
+// Records UI parameter gestures in one JUCE UndoManager per A/B slot. One drag, click, or preset load is one step.
 class ParameterUndo : private juce::AudioProcessorParameter::Listener {
 public:
-    using Snapshot = juce::ValueTree;
-    using Capture = std::function<Snapshot()>;
-    using Apply = std::function<void(const Snapshot&)>;
-
-    ParameterUndo(juce::AudioProcessor& processor, Capture capture, Apply apply);
+    explicit ParameterUndo(juce::AudioProcessor& processor);
     ~ParameterUndo() override;
 
+    [[nodiscard]] juce::UndoManager& manager() noexcept { return histories_[active_]; }
     bool undo();
     bool redo();
-    [[nodiscard]] bool canUndo();
+    [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
+    void clear();
+    void clearHistory(int slot);
+    void selectHistory(int slot);
 
-    void resetHistory(int activeSlot = 0);
-    void suppressDuring(const std::function<void()>& fn);
-    void switchSlot(int slot, const std::function<void()>& applySound);
-    void clearSlot(int slot);
+    void beginGroup(const juce::String& name);
+    void endGroup();
+
+    std::function<EditContext()> captureContext;
+    std::function<void(const EditContext&)> restoreContext;
+    // Runs on the thread that changed the value, which can be the audio thread.
+    std::function<void()> onParameterChange;
 
 private:
-    class StateAction;
+    struct Value {
+        juce::String id;
+        float normalised = 0.0f;
+    };
+    struct Snapshot {
+        std::vector<Value> values;
+        EditContext context;
+    };
 
-    void parameterValueChanged(int parameterIndex, float newValue) override;
+    class ChangeAction;
+
+    void parameterValueChanged(int, float) override { if (onParameterChange) onParameterChange(); }
     void parameterGestureChanged(int parameterIndex, bool gestureIsStarting) override;
-    void flushPending();
-    void commit();
-    void applySnapshot(const Snapshot& tree);
-    [[nodiscard]] bool onMessageThread() const;
+
+    [[nodiscard]] Snapshot capture() const;
+    void restore(const Snapshot& snapshot);
+    void commit(const Snapshot& before, const Snapshot& after, const juce::String& name);
+    [[nodiscard]] bool onUiThread() const;
+    [[nodiscard]] static bool same(const Snapshot& left, const Snapshot& right);
 
     juce::AudioProcessor& processor_;
-    Capture capture_;
-    Apply apply_;
     std::array<juce::UndoManager, 2> histories_;
-    size_t activeSlot_ = 0;
-    Snapshot committed_;
+    size_t active_ = 0;
+    int suppress_ = 0;
     int gestureDepth_ = 0;
-    bool applying_ = false;
-    bool pending_ = false;
+    int groupDepth_ = 0;
+    juce::String groupName_;
+    Snapshot groupBefore_;
+    Snapshot gestureBefore_;
 };
 
 } // namespace suite

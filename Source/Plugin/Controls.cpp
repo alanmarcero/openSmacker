@@ -1,547 +1,399 @@
 #include "Controls.h"
-#include "Parameters.h"
-#include "PluginProcessor.h"
+
+#include "EdmLookAndFeel.h"
 #include "Theme.h"
+#include "suite/MidiActionButton.h"
+
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numeric>
+#include <ranges>
 
 namespace opensmacker::ui {
-
 namespace {
-bool isContextMenuTrigger(const juce::MouseEvent& event) noexcept {
-    return event.mods.isPopupMenu() || event.mods.isAltDown();
+
+using suite::MenuGuard;
+
+constexpr float kDimAlpha = 0.49f;
+constexpr int kTitleHeight = 19;
+constexpr int kMaxWidgetHeight = 40;
+constexpr int kMaxWidgetWidth = 220;
+// A dial with more steps moves freely, and by 1% with an arrow key.
+constexpr int kMaxDialSteps = 128;
+constexpr int kFullDragPixels = 250;
+
+class ParameterLink {
+public:
+    ParameterLink(OpenSmackerProcessor& processor, const juce::String& id)
+        : parameter(*processor.parameters.getParameter(id)), playing_(*processor.routing().effectiveRaw(id)) {}
+
+    // Only a change, so that a dial can rest between two steps and a menu keeps a pick that it has not reported yet.
+    [[nodiscard]] std::optional<float> takeChange() {
+        const float value = playing_.load();
+        if (shown_ == value) return std::nullopt;
+        shown_ = value;
+        return parameter.convertTo0to1(value);
+    }
+
+    juce::RangedAudioParameter& parameter;
+
+private:
+    const std::atomic<float>& playing_;
+    std::optional<float> shown_;
+};
+
+class Dial : public MenuGuard<juce::Slider> {
+public:
+    Dial(OpenSmackerProcessor& processor, const juce::String& id, juce::Colour accent, int fullDragPixels = kFullDragPixels)
+        : link_(processor, id), fullDragPixels_(fullDragPixels) {
+        auto& parameter = link_.parameter;
+        prepareWidget(*this, id, parameter.getName(64));
+        setSliderStyle(RotaryHorizontalVerticalDrag);
+        setTextBoxStyle(NoTextBox, false, 0, 0);
+        setColour(rotarySliderFillColourId, accent);
+        const auto& range = parameter.getNormalisableRange();
+        if (range.start < 0.0f && range.end > 0.0f) getProperties().set(kArcStart, parameter.convertTo0to1(0.0f));
+
+        const int steps = parameter.getNumSteps();
+        const double step = steps <= kMaxDialSteps ? 1.0 / (steps - 1) : 0.0;
+        setRange(0.0, 1.0, step);
+        setDoubleClickReturnValue(true, static_cast<double>(parameter.getDefaultValue()));
+        textFromValueFunction = [&parameter](double value) { return parameter.getText(static_cast<float>(value), 64); };
+        valueFromTextFunction = [&parameter](const juce::String& text) { return static_cast<double>(parameter.getValueForText(text)); };
+        updateText();
+
+        onDragStart = [this, &parameter] {
+            isDragged_ = true;
+            parameter.beginChangeGesture();
+        };
+        onDragEnd = [this, &parameter] {
+            isDragged_ = false;
+            parameter.endChangeGesture();
+        };
+        onValueChange = [this, &parameter] {
+            const auto value = static_cast<float>(getValue());
+            if (isDragged_) parameter.setValueNotifyingHost(value);
+            if (!isDragged_) editParameter(parameter, value);
+            // The dial shows its own edit already.
+            std::ignore = link_.takeChange();
+        };
+    }
+
+    void refresh() {
+        if (const auto value = link_.takeChange()) setValue(*value, juce::dontSendNotification);
+    }
+    void mouseDown(const juce::MouseEvent& event) override {
+        setMouseDragSensitivity(event.mods.isShiftDown() ? 4 * fullDragPixels_ : fullDragPixels_);
+        MenuGuard::mouseDown(event);
+    }
+
+private:
+    ParameterLink link_;
+    int fullDragPixels_;
+    bool isDragged_ = false;
+};
+
+// The note of an EQ band, with a longer mark for each A.
+class NoteRing final : public Dial {
+public:
+    using Dial::Dial;
+
+    void paint(juce::Graphics& g) override {
+        const auto angles = getRotaryParameters();
+        const auto angleAt = [&angles](float position) { return std::lerp(angles.startAngleRadians, angles.endAngleRadians, position); };
+        const auto centre = getLocalBounds().toFloat().getCentre();
+        const float radius = 0.5f * static_cast<float>(getWidth()) - 5.0f;
+        const float angle = angleAt(static_cast<float>(getValue()));
+        const float lift = isMouseOverOrDragging() ? 0.25f : 0.0f;
+
+        g.setColour(theme::kEdge);
+        strokeArc(g, centre, radius, angles.startAngleRadians, angles.endAngleRadians);
+        g.setColour(findColour(rotarySliderFillColourId).brighter(lift));
+        strokeArc(g, centre, radius, angles.startAngleRadians, angle);
+
+        g.setColour(theme::kTextDim.withAlpha(0.55f));
+        const int last = juce::roundToInt(1.0 / getInterval());
+        std::ranges::for_each(std::views::iota(0, last + 1), [&](int note) {
+            const float mark = angleAt(static_cast<float>(note) / static_cast<float>(last));
+            // Each band starts at an A.
+            const bool isA = note % 12 == 0;
+            const float length = isA ? 4.0f : 2.0f;
+            const float thickness = isA ? 1.2f : 0.75f;
+            g.drawLine({ centre.getPointOnCircumference(radius - length, mark), centre.getPointOnCircumference(radius + length, mark) }, thickness);
+        });
+        g.setColour(hasKeyboardFocus(false) ? theme::kCyan : theme::kText);
+        g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre(centre.getPointOnCircumference(radius, angle)));
+    }
+};
+
+// Leaves clicks in its corners to the ring around it.
+class GainDial final : public Dial {
+public:
+    using Dial::Dial;
+    bool hitTest(int x, int y) override {
+        return getLocalBounds().getCentre().getDistanceFrom({ x, y }) <= getWidth() / 2;
+    }
+};
+
+// A double click edits the value, and a drag turns the dial.
+class Readout final : public juce::Label {
+public:
+    explicit Readout(Dial& dial) : dial_(dial) {
+        setComponentID(dial.getComponentID());
+        setFont(juce::FontOptions(12.0f, juce::Font::bold));
+        setJustificationType(juce::Justification::centred);
+        setBorderSize({ 1, 2, 1, 2 });
+        setColour(backgroundColourId, theme::kField);
+        setEditable(false, true, false);
+        setWantsKeyboardFocus(false);
+        onTextChange = [this] { dial_.setValue(dial_.getValueFromText(getText()), juce::sendNotificationSync); };
+    }
+
+    void refresh() {
+        if (!isBeingEdited()) setText(dial_.getTextFromValue(dial_.getValue()), juce::dontSendNotification);
+    }
+    void mouseDown(const juce::MouseEvent& event) override { dial_.mouseDown(event); }
+    void mouseDrag(const juce::MouseEvent& event) override { dial_.mouseDrag(event); }
+    void mouseUp(const juce::MouseEvent& event) override { dial_.mouseUp(event); }
+    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override { dial_.mouseWheelMove(event, wheel); }
+
+private:
+    Dial& dial_;
+};
+
+// JUCE asks the component under the pointer for its tooltip, so every part needs one.
+void explain(juce::Component& component, const juce::String& tip) {
+    if (auto* client = dynamic_cast<juce::SettableTooltipClient*>(&component)) client->setTooltip(tip);
+    std::ranges::for_each(component.getChildren(), [&tip](juce::Component* child) { explain(*child, tip); });
 }
+
+// Dims while it has no effect, and its tooltip then says how to change that.
+class Control : public Cell, public juce::SettableTooltipClient {
+public:
+    Control(OpenSmackerProcessor& processor, ControlSpec spec) : routing_(processor.routing()), spec_(std::move(spec)) { setComponentID(spec_.id); }
+
+    void refresh() final {
+        showValue();
+        const auto unmet = std::ranges::find_if(spec_.rules, [this](const Rule& rule) { return !rule.isMet(routing_); });
+        const bool hasEffect = unmet == spec_.rules.end();
+        const char* const tip = hasEffect ? spec_.tip : unmet->advice;
+        if (tip == shownTip_) return;
+        shownTip_ = tip;
+        setAlpha(hasEffect ? 1.0f : kDimAlpha);
+        explain(*this, tip);
+    }
+    void setAdvanced(bool isAdvanced) final { setVisible(isAdvanced || !spec_.isAdvanced); }
+
+protected:
+    virtual void showValue() = 0;
+
+private:
+    const ParameterRouting& routing_;
+    ControlSpec spec_;
+    const char* shownTip_ = nullptr;
+};
+
+class Knob final : public Control {
+public:
+    Knob(OpenSmackerProcessor& processor, const ControlSpec& spec, juce::Colour accent)
+        : Control(processor, spec), dial_(processor, spec.id, accent), title_(spec.title) {
+        addAndMakeVisible(title_);
+        addAndMakeVisible(dial_);
+    }
+    void resized() override {
+        auto area = getLocalBounds().withSizeKeepingCentre(std::min(getWidth(), 132), getHeight());
+        title_.setBounds(area.removeFromTop(kTitleHeight));
+        dial_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, std::min(78, area.getWidth()), std::min(19, area.getHeight() / 4));
+        dial_.setBounds(area.withSizeKeepingCentre(std::min(124, area.getWidth()), std::min(104, area.getHeight())));
+    }
+
+private:
+    void showValue() override { dial_.refresh(); }
+
+    Dial dial_;
+    Title title_;
+};
+
+class EqBand final : public Control {
+public:
+    EqBand(OpenSmackerProcessor& processor, const ControlSpec& spec, juce::Colour accent)
+        : Control(processor, spec), ring_(processor, spec.noteId, theme::kCyan, 140), gain_(processor, spec.id, accent), title_(spec.title) {
+        ring_.addAndMakeVisible(gain_);
+        addAndMakeVisible(title_);
+        addAndMakeVisible(ring_);
+        addAndMakeVisible(level_);
+        addAndMakeVisible(note_);
+    }
+    [[nodiscard]] Width width() const override { return { 0, 1.37f }; }
+    void resized() override {
+        constexpr int kRing = 62;
+        constexpr int kGain = 42;
+        constexpr int kReadout = 20;
+        auto area = getLocalBounds().withSizeKeepingCentre(std::min(160, getWidth()), getHeight());
+        title_.setBounds(area.removeFromTop(kTitleHeight));
+        ring_.setBounds(area.removeFromLeft(kRing).withSizeKeepingCentre(kRing, kRing));
+        gain_.setBounds(ring_.getLocalBounds().withSizeKeepingCentre(kGain, kGain));
+        auto readouts = area.withTrimmedLeft(3).withSizeKeepingCentre(area.getWidth() - 3, 2 * kReadout + 3);
+        level_.setBounds(readouts.removeFromTop(kReadout));
+        note_.setBounds(readouts.removeFromBottom(kReadout));
+    }
+
+private:
+    void showValue() override {
+        ring_.refresh();
+        gain_.refresh();
+        level_.refresh();
+        note_.refresh();
+    }
+
+    NoteRing ring_;
+    GainDial gain_;
+    Title title_;
+    Readout level_{ gain_ };
+    Readout note_{ ring_ };
+};
+
+class Choice final : public Control {
+public:
+    Choice(OpenSmackerProcessor& processor, const ControlSpec& spec, juce::Colour accent)
+        : Control(processor, spec), link_(processor, spec.id), title_(spec.title, juce::Justification::centredLeft) {
+        prepareWidget(box_, spec.id, link_.parameter.getName(64));
+        box_.addItemList(link_.parameter.getAllValueStrings(), 1);
+        box_.setColour(juce::ComboBox::outlineColourId, accent);
+        box_.onChange = [this] {
+            editParameter(link_.parameter, link_.parameter.convertTo0to1(static_cast<float>(box_.getSelectedItemIndex())));
+            // The menu shows its own pick already.
+            std::ignore = link_.takeChange();
+        };
+        addAndMakeVisible(title_);
+        addAndMakeVisible(box_);
+    }
+    [[nodiscard]] Width width() const override { return { 0, 1.7f }; }
+    void resized() override {
+        auto area = getLocalBounds().withSizeKeepingCentre(std::min(kMaxWidgetWidth, getWidth()), getHeight());
+        title_.setBounds(area.removeFromTop(kTitleHeight));
+        box_.setBounds(area.withSizeKeepingCentre(area.getWidth(), std::min(kMaxWidgetHeight, area.getHeight())));
+    }
+
+private:
+    void showValue() override {
+        const auto value = link_.takeChange();
+        if (value) box_.setSelectedItemIndex(juce::roundToInt(link_.parameter.convertFrom0to1(*value)), juce::dontSendNotification);
+    }
+
+    ParameterLink link_;
+    Title title_;
+    MenuGuard<juce::ComboBox> box_;
+};
+
+class Toggle final : public Control {
+public:
+    Toggle(OpenSmackerProcessor& processor, const ControlSpec& spec, juce::Colour accent)
+        : Control(processor, spec), link_(processor, spec.id), button_(spec.title) {
+        prepareWidget(button_, spec.id, link_.parameter.getName(64));
+        button_.setToggleable(true);
+        button_.setColour(juce::TextButton::buttonOnColourId, accent);
+        button_.onClick = [this] { editParameter(link_.parameter, button_.getToggleState() ? 0.0f : 1.0f); };
+        addAndMakeVisible(button_);
+    }
+    void resized() override {
+        // Lines up with a menu, which has a title above it.
+        const int top = getHeight() >= kTitleHeight + kMaxWidgetHeight ? kTitleHeight : 0;
+        const auto area = getLocalBounds().withTrimmedTop(top);
+        button_.setBounds(area.withSizeKeepingCentre(std::min(kMaxWidgetWidth, area.getWidth()), std::min(kMaxWidgetHeight, area.getHeight())));
+    }
+
+private:
+    void showValue() override {
+        if (const auto value = link_.takeChange()) button_.setToggleState(*value >= 0.5f, juce::dontSendNotification);
+    }
+
+    ParameterLink link_;
+    MenuGuard<juce::TextButton> button_;
+};
+
+class DrumPads final : public Control {
+public:
+    DrumPads(OpenSmackerProcessor& processor, const ControlSpec& spec) : Control(processor, spec), link_(processor, spec.id) {
+        const auto drums = link_.parameter.getAllValueStrings();
+        std::ranges::for_each(std::views::iota(size_t{ 0 }, pads_.size()), [&](size_t index) {
+            auto& pad = pads_[index];
+            const auto drum = drums[static_cast<int>(index)];
+            prepareWidget(pad, "pad_" + drum, drum);
+            pad.setButtonText(drum);
+            pad.setToggleable(true);
+            pad.setColour(juce::TextButton::buttonOnColourId, theme::kMint);
+            pad.onClick = [this, index] { editParameter(link_.parameter, link_.parameter.convertTo0to1(static_cast<float>(index))); };
+            addAndMakeVisible(pad);
+        });
+    }
+    void resized() override {
+        constexpr int kGap = 4;
+        const int width = (getWidth() - kGap) / 2;
+        const int height = (getHeight() - kGap) / 2;
+        std::ranges::for_each(std::views::iota(0, static_cast<int>(pads_.size())), [&](int index) {
+            pads_[static_cast<size_t>(index)].setBounds(index % 2 * (width + kGap), index / 2 * (height + kGap), width, height);
+        });
+    }
+
+private:
+    void showValue() override {
+        const auto value = link_.takeChange();
+        if (!value) return;
+        const auto drum = static_cast<size_t>(juce::roundToInt(link_.parameter.convertFrom0to1(*value)));
+        std::ranges::for_each(pads_, [](auto& pad) { pad.setToggleState(false, juce::dontSendNotification); });
+        pads_[drum].setToggleState(true, juce::dontSendNotification);
+    }
+
+    ParameterLink link_;
+    std::array<MenuGuard<juce::TextButton>, 4> pads_;
+};
+
 } // namespace
 
-void PopupSlider::mouseDown(const juce::MouseEvent& event) {
-    MidiCcPopupGuard<juce::Slider>::mouseDown(event);
-    if (isContextMenuTrigger(event) && onPopupMenu)
-        onPopupMenu(event);
-}
+void layoutRow(juce::Rectangle<int> area, const std::vector<Cell*>& cells, int gap) {
+    std::vector<Cell*> shown;
+    std::ranges::copy_if(cells, std::back_inserter(shown), [](const Cell* cell) { return cell->isVisible(); });
+    if (shown.empty()) return;
 
-void PopupComboBox::mouseDown(const juce::MouseEvent& event) {
-    MidiCcPopupGuard<juce::ComboBox>::mouseDown(event);
-    if (isContextMenuTrigger(event) && onPopupMenu)
-        onPopupMenu(event);
-}
-
-void PopupComboBox::showPopup() {
-    if (activeItemId_ <= 0 || getSelectedId() != 0) {
-        juce::ComboBox::showPopup();
-        return;
-    }
-    auto menu = *getRootMenu();
-    juce::PopupMenu::MenuItemIterator it(menu, true);
-    while (it.next())
-        it.getItem().setTicked(it.getItem().itemID == activeItemId_);
-    auto options = juce::PopupMenu::Options()
-                       .withTargetComponent(this)
-                       .withItemThatMustBeVisible(activeItemId_)
-                       .withMinimumWidth(getWidth())
-                       .withMaximumNumColumns(1)
-                       .withStandardItemHeight(juce::jlimit(12, 24, getHeight()));
-    menu.showMenuAsync(options, [safe = juce::Component::SafePointer<PopupComboBox>(this)](int result) {
-        if (safe == nullptr || result <= 0)
-            return;
-        safe->setSelectedId(result, juce::sendNotificationSync);
+    const auto total = std::accumulate(shown.begin(), shown.end(), Width{ gap * (static_cast<int>(shown.size()) - 1), 0.0f }, [](Width sum, const Cell* cell) {
+        const auto width = cell->width();
+        return Width{ sum.fixed + width.fixed, sum.share + width.share };
+    });
+    const float unit = static_cast<float>(std::max(0, area.getWidth() - total.fixed)) / std::max(1.0f, total.share);
+    auto left = static_cast<float>(area.getX());
+    std::ranges::for_each(shown, [&](Cell* cell) {
+        const auto width = cell->width();
+        const float right = left + static_cast<float>(width.fixed) + unit * width.share;
+        // Round the edges, not the widths, so that the row fills the area.
+        cell->setBounds(area.withLeft(juce::roundToInt(left)).withRight(juce::roundToInt(right)));
+        left = right + static_cast<float>(gap);
     });
 }
 
-void PopupTextButton::mouseDown(const juce::MouseEvent& event) {
-    MidiCcPopupGuard<juce::TextButton>::mouseDown(event);
-    if (isContextMenuTrigger(event) && onPopupMenu)
-        onPopupMenu(event);
+Title::Title(const juce::String& text, juce::Justification justification) : juce::Label({}, text) {
+    setFont(juce::FontOptions(kLabelFont, juce::Font::bold));
+    setJustificationType(justification);
+    setBorderSize({});
 }
 
-Knob::Knob(Apvts& state, const juce::String& parameterId, const juce::String& title, juce::Colour accent, bool stepper) {
-    slider_.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    slider_.setColour(juce::Slider::textBoxBackgroundColourId, stepper ? juce::Colours::transparentBlack : theme::kInk);
-    slider_.setColour(juce::Slider::textBoxTextColourId, theme::kText);
-    slider_.setColour(juce::Slider::rotarySliderFillColourId, accent);
-    slider_.setSliderStyle(stepper ? juce::Slider::IncDecButtons : juce::Slider::RotaryHorizontalVerticalDrag);
-    slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 88, 17);
-    slider_.setWantsKeyboardFocus(true);
-    addAndMakeVisible(slider_);
-
-    title_.setText(title, juce::dontSendNotification);
-    title_.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    title_.setJustificationType(juce::Justification::centred);
-    title_.setColour(juce::Label::textColourId, theme::kCaption);
-    title_.setInterceptsMouseClicks(false, false);
-    addAndMakeVisible(title_);
-
-    bind(state, parameterId);
+void prepareWidget(juce::Component& widget, const juce::String& id, const juce::String& title) {
+    widget.setComponentID(id);
+    widget.setTitle(title);
+    widget.setWantsKeyboardFocus(true);
+    widget.setMouseClickGrabsKeyboardFocus(false);
 }
 
-void Knob::paint(juce::Graphics& g) {
-    if (slider_.getSliderStyle() != juce::Slider::IncDecButtons || stepperFrame_.isEmpty())
-        return;
-    const auto frame = stepperFrame_.toFloat().reduced(0.5f);
-    g.setColour(theme::kInk);
-    g.fillRoundedRectangle(frame, 5.0f);
-    g.setColour(theme::kPanelEdge);
-    g.drawRoundedRectangle(frame, 5.0f, 1.2f);
+std::unique_ptr<Cell> makeControl(OpenSmackerProcessor& processor, const ControlSpec& spec, juce::Colour cardAccent) {
+    const auto accent = spec.accent.value_or(cardAccent);
+    const auto* parameter = processor.parameters.getParameter(spec.id);
+    if (spec.noteId != nullptr) return std::make_unique<EqBand>(processor, spec, accent);
+    if (dynamic_cast<const juce::AudioParameterBool*>(parameter) != nullptr) return std::make_unique<Toggle>(processor, spec, accent);
+    if (dynamic_cast<const juce::AudioParameterChoice*>(parameter) != nullptr) return std::make_unique<Choice>(processor, spec, accent);
+    return std::make_unique<Knob>(processor, spec, accent);
 }
 
-void Knob::setOnPopupMenu(PopupCallback callback) {
-    onPopupMenu_ = std::move(callback);
-    slider_.onPopupMenu = onPopupMenu_;
-}
-
-void Knob::mouseDown(const juce::MouseEvent& event) {
-    if (isContextMenuTrigger(event) && onPopupMenu_)
-        onPopupMenu_(event);
-}
-
-void Knob::bind(Apvts& state, const juce::String& parameterId) {
-    attachment_ = std::make_unique<Apvts::SliderAttachment>(state, parameterId, slider_);
-    slider_.setComponentID(parameterId);
-    slider_.setName(title_.getText());
-    slider_.setTitle(state.getParameter(parameterId)->getName(64));
-}
-
-void Knob::resized() {
-    auto area = getLocalBounds();
-    if (slider_.getSliderStyle() == juce::Slider::IncDecButtons) {
-        area = area.withSizeKeepingCentre(std::min(area.getWidth(), 168), std::min(area.getHeight(), 64));
-        title_.setBounds(area.removeFromTop(19));
-        stepperFrame_ = area.reduced(2, 2);
-        auto inner = stepperFrame_.reduced(2, 2);
-        const int textW = std::clamp(inner.getWidth() * 42 / 100, 26, 56);
-        slider_.setTextBoxStyle(juce::Slider::TextBoxLeft, false, textW, inner.getHeight());
-        slider_.setBounds(inner);
-        return;
-    }
-    stepperFrame_ = {};
-    area = area.withSizeKeepingCentre(area.getWidth(), std::min(120, area.getHeight()));
-    const int labelHeight = area.getHeight() < 86 ? 15 : 18;
-    const int boxHeight = area.getHeight() < 86 ? 15 : 17;
-    title_.setBounds(area.removeFromTop(labelHeight));
-    slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, std::min(88, area.getWidth()), boxHeight);
-    slider_.setBounds(area);
-}
-
-Choice::Choice(Apvts& state, const juce::String& parameterId, const juce::String& title, juce::Colour accent) {
-    box_.setColour(juce::ComboBox::arrowColourId, accent);
-    box_.setColour(juce::ComboBox::backgroundColourId, theme::kInk);
-    box_.setColour(juce::ComboBox::outlineColourId, theme::kPanelEdge);
-    addAndMakeVisible(box_);
-
-    title_.setText(title, juce::dontSendNotification);
-    title_.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    title_.setJustificationType(juce::Justification::centred);
-    title_.setColour(juce::Label::textColourId, theme::kCaption);
-    title_.setInterceptsMouseClicks(false, false);
-    addAndMakeVisible(title_);
-
-    bind(state, parameterId);
-}
-
-void Choice::setOnPopupMenu(PopupCallback callback) {
-    onPopupMenu_ = std::move(callback);
-    box_.onPopupMenu = onPopupMenu_;
-}
-
-void Choice::mouseDown(const juce::MouseEvent& event) {
-    if (isContextMenuTrigger(event) && onPopupMenu_)
-        onPopupMenu_(event);
-}
-
-void Choice::bind(Apvts& state, const juce::String& parameterId) {
-    attachment_.reset();
-    box_.clear(juce::dontSendNotification);
-    auto* parameter = state.getParameter(parameterId);
-    if (auto* param = dynamic_cast<juce::AudioParameterChoice*>(parameter)) {
-        box_.addItemList(param->choices, 1);
-    } else if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) {
-        box_.addItemList({ parameter->getText(0.0f, 0), parameter->getText(1.0f, 0) }, 1);
-    }
-    box_.setComponentID(parameterId);
-    box_.setName(title_.getText());
-    box_.setTitle(parameter->getName(64));
-    attachment_ = std::make_unique<Apvts::ComboBoxAttachment>(state, parameterId, box_);
-}
-
-void Choice::resized() {
-    auto area = getLocalBounds();
-    area = area.withSizeKeepingCentre(std::min(180, area.getWidth()), std::min(64, area.getHeight()));
-    title_.setBounds(area.removeFromTop(19));
-    box_.setBounds(area.reduced(3, 3));
-}
-
-Toggle::Toggle(Apvts& state, const juce::String& parameterId, const juce::String& text, juce::Colour accent)
-    : attachment_(state, parameterId, button_) {
-    button_.setComponentID(parameterId);
-    button_.setButtonText(text);
-    button_.setTitle(state.getParameter(parameterId)->getName(64));
-    button_.setClickingTogglesState(true);
-    button_.setColour(juce::TextButton::buttonColourId, theme::kKnobBody);
-    button_.setColour(juce::TextButton::buttonOnColourId, accent);
-    button_.setColour(juce::TextButton::textColourOffId, theme::kTextDim);
-    button_.setColour(juce::TextButton::textColourOnId, theme::kInk);
-    addAndMakeVisible(button_);
-}
-
-void Toggle::setOnPopupMenu(PopupCallback callback) {
-    onPopupMenu_ = std::move(callback);
-    button_.onPopupMenu = onPopupMenu_;
-}
-
-void Toggle::mouseDown(const juce::MouseEvent& event) {
-    if (isContextMenuTrigger(event) && onPopupMenu_)
-        onPopupMenu_(event);
-}
-
-void Toggle::resized() {
-    auto area = getLocalBounds().reduced(4);
-    const int width = std::min(160, area.getWidth());
-    const int height = std::min(40, area.getHeight());
-    button_.setBounds(area.withSizeKeepingCentre(width, height));
-}
-
-bool DualEqKnob::GainSlider::hitTest(int x, int y) {
-    const auto centre = getLocalBounds().toFloat().getCentre();
-    const float radius = static_cast<float>(std::min(getWidth(), getHeight())) * 0.5f;
-    return juce::Point<float>(static_cast<float>(x), static_cast<float>(y)).getDistanceFrom(centre) <= radius;
-}
-
-DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::String& dbId,
-                       const juce::String& title, juce::Colour dbAccent, juce::Colour freqAccent)
-    : state_(state), freqId_(freqId), dbId_(dbId), dbAccent_(dbAccent), freqAccent_(freqAccent) {
-    title_.setText(title, juce::dontSendNotification);
-    title_.setFont(juce::FontOptions(12.5f, juce::Font::bold));
-    title_.setJustificationType(juce::Justification::centred);
-    title_.setColour(juce::Label::textColourId, theme::kCaption);
-    title_.setInterceptsMouseClicks(false, false);
-    addAndMakeVisible(title_);
-
-    dbSlider_.onPopupMenu = [this](const juce::MouseEvent& event) {
-        if (onPopupMenu_)
-            onPopupMenu_(dbId_, event);
-    };
-
-    dbSlider_.setName(title + " Gain");
-    dbSlider_.setComponentID(dbId);
-    dbSlider_.setTitle(state.getParameter(dbId)->getName(64));
-    dbSlider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    dbSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    dbSlider_.setColour(juce::Slider::rotarySliderFillColourId, dbAccent_);
-    if (auto* dbParam = state.getParameter(dbId)) {
-        dbSlider_.setDoubleClickReturnValue(true, dbParam->convertFrom0to1(dbParam->getDefaultValue()));
-    }
-    dbAttachment_ = std::make_unique<Apvts::SliderAttachment>(state, dbId, dbSlider_);
-    dbSlider_.onValueChange = [this] {
-        dbReadout_.setText(dbSlider_.getTextFromValue(dbSlider_.getValue()), juce::dontSendNotification);
-    };
-    addAndMakeVisible(dbSlider_);
-
-    dbReadout_.setFont(juce::FontOptions(12.0f, juce::Font::bold));
-    dbReadout_.setJustificationType(juce::Justification::centred);
-    dbReadout_.setColour(juce::Label::textColourId, theme::kText);
-    dbReadout_.setColour(juce::Label::backgroundColourId, theme::kInk);
-    dbReadout_.setEditable(false, true, false);
-    dbReadout_.addMouseListener(this, false);
-    dbReadout_.onTextChange = [this] {
-        auto* dbParam = state_.getParameter(dbId_);
-        if (dbParam == nullptr) return;
-        const float value = dbParam->convertFrom0to1(dbParam->getValueForText(dbReadout_.getText()));
-        dbSlider_.setValue(value, juce::sendNotificationSync);
-    };
-    addAndMakeVisible(dbReadout_);
-
-    freqReadout_.setFont(juce::FontOptions(12.0f, juce::Font::bold));
-    freqReadout_.setJustificationType(juce::Justification::centred);
-    freqReadout_.setColour(juce::Label::textColourId, theme::kText);
-    freqReadout_.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
-    freqReadout_.setEditable(false, true, false);
-    freqReadout_.addMouseListener(this, false);
-    freqReadout_.onTextChange = [this] {
-        auto* freqParam = state_.getParameter(freqId_);
-        if (freqParam == nullptr || freqAttachment_ == nullptr) return;
-        const float nextHz = freqParam->convertFrom0to1(freqParam->getValueForText(freqReadout_.getText()));
-        freqHz_ = nextHz;
-        static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
-        freqAttachment_->setValueAsCompleteGesture(nextHz);
-        updateFreqReadout();
-        repaint();
-    };
-    addAndMakeVisible(freqReadout_);
-
-    setWantsKeyboardFocus(true);
-
-    if (auto* freqParam = state.getParameter(freqId)) {
-        freqHz_ = freqParam->convertFrom0to1(freqParam->getValue());
-        freqAttachment_ = std::make_unique<juce::ParameterAttachment>(*freqParam, [this](float value) {
-            freqHz_ = value;
-            updateFreqReadout();
-            repaint();
-        });
-        freqAttachment_->sendInitialUpdate();
-    }
-    dbSlider_.onValueChange();
-}
-
-void DualEqKnob::updateFreqReadout() {
-    auto* freqParam = state_.getParameter(freqId_);
-    if (freqParam == nullptr) return;
-    freqReadout_.setText(freqParam->getText(freqParam->convertTo0to1(freqHz_), 0), juce::dontSendNotification);
-}
-
-void DualEqKnob::stepSemitones(float deltaSemitones) {
-    if (freqAttachment_ == nullptr) return;
-    auto* param = state_.getParameter(freqId_);
-    if (param == nullptr) return;
-    const auto [minMidi, maxMidi] = opensmacker::params::eqBandMidiLimits(freqId_);
-    const float semitoneStep = 1.0f / static_cast<float>(std::max(1, maxMidi - minMidi));
-    const float nextNorm = std::clamp(param->convertTo0to1(freqHz_) + deltaSemitones * semitoneStep, 0.0f, 1.0f);
-    const float nextHz = param->convertFrom0to1(nextNorm);
-    freqHz_ = nextHz;
-    static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
-    freqAttachment_->setValueAsCompleteGesture(nextHz);
-    updateFreqReadout();
-    repaint();
-}
-
-juce::Rectangle<float> DualEqKnob::dialBounds() const {
-    const auto middle = getLocalBounds().withTrimmedTop(15);
-    const float size = static_cast<float>(std::min(58, std::min(middle.getWidth() - 56, middle.getHeight())));
-    return juce::Rectangle<float>(static_cast<float>(middle.getX()) + 2.0f,
-                                  middle.toFloat().getCentreY() - size * 0.5f,
-                                  size, size);
-}
-
-juce::Rectangle<int> DualEqKnob::dbPillBounds() const {
-    const auto middle = getLocalBounds().withTrimmedTop(15);
-    const int left = juce::roundToInt(dialBounds().getRight()) + 3;
-    const int width = std::max(0, middle.getRight() - left - 1);
-    const int cy = middle.getCentreY();
-    return { left, cy - 16, width, 16 };
-}
-
-juce::Rectangle<int> DualEqKnob::freqPillBounds() const {
-    const auto middle = getLocalBounds().withTrimmedTop(15);
-    const int left = juce::roundToInt(dialBounds().getRight()) + 3;
-    const int width = std::max(0, middle.getRight() - left - 1);
-    const int cy = middle.getCentreY();
-    return { left, cy + 13, width, 16 };
-}
-
-bool DualEqKnob::hitsOuterRing(juce::Point<float> pos) const {
-    const auto dial = dialBounds();
-    const float dist = pos.getDistanceFrom(dial.getCentre());
-    const float outerR = dial.getWidth() * 0.5f + 3.0f;
-    const float innerR = dial.getWidth() * 0.28f;
-    return dist >= innerR && dist <= outerR;
-}
-
-void DualEqKnob::paint(juce::Graphics& g) {
-    const auto dial = dialBounds();
-    const auto centre = dial.getCentre();
-    const float outerR = dial.getWidth() * 0.5f - 2.0f;
-    constexpr float startAngle = juce::MathConstants<float>::pi * 1.25f;
-    constexpr float endAngle = juce::MathConstants<float>::pi * 2.75f;
-
-    auto* freqParam = state_.getParameter(freqId_);
-    const float norm = freqParam != nullptr ? freqParam->convertTo0to1(freqHz_) : 0.5f;
-    const float angle = startAngle + norm * (endAngle - startAngle);
-    const auto ringColour = (hoveringFreq_ || draggingFreq_) ? freqAccent_.brighter(0.2f) : freqAccent_;
-
-    juce::Path base;
-    base.addCentredArc(centre.x, centre.y, outerR, outerR, 0.0f, startAngle, endAngle, true);
-    g.setColour(theme::kPanelEdge);
-    g.strokePath(base, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    juce::Path value;
-    value.addCentredArc(centre.x, centre.y, outerR, outerR, 0.0f, startAngle, angle, true);
-    g.setColour(ringColour);
-    g.strokePath(value, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    const auto [minMidi, maxMidi] = opensmacker::params::eqBandMidiLimits(freqId_);
-    const int semitoneSpan = std::max(1, maxMidi - minMidi);
-    g.setColour(theme::kTextDim.withAlpha(0.55f));
-    for (int step = 0; step <= semitoneSpan; ++step) {
-        const float markNorm = static_cast<float>(step) / static_cast<float>(semitoneSpan);
-        const float markAngle = startAngle + markNorm * (endAngle - startAngle);
-        const bool octaveRoot = ((minMidi + step) % 12) == 9;
-        const float innerTick = outerR - (octaveRoot ? 4.0f : 2.0f);
-        const float outerTick = outerR + (octaveRoot ? 4.0f : 2.0f);
-        g.drawLine(centre.x + innerTick * std::sin(markAngle), centre.y - innerTick * std::cos(markAngle),
-                   centre.x + outerTick * std::sin(markAngle), centre.y - outerTick * std::cos(markAngle),
-                   octaveRoot ? 1.2f : 0.75f);
-    }
-
-    const float dotX = centre.x + outerR * std::sin(angle);
-    const float dotY = centre.y - outerR * std::cos(angle);
-    g.setColour(theme::kText);
-    g.fillEllipse(dotX - 2.0f, dotY - 2.0f, 4.0f, 4.0f);
-
-    const auto dbPill = dbPillBounds();
-    const auto freqPill = freqPillBounds().toFloat();
-    g.setColour(theme::kCaption);
-    g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
-    g.drawText("dB", dbPill.translated(0, -13).withHeight(13), juce::Justification::centredLeft, false);
-    g.drawText("Note", freqPill.toNearestInt().translated(0, -13).withHeight(13), juce::Justification::centredLeft, false);
-    g.setColour(theme::kInk.brighter(hoveringFreq_ || draggingFreq_ ? 0.1f : 0.0f));
-    g.fillRoundedRectangle(freqPill, 3.5f);
-    g.setColour(ringColour.withAlpha(hoveringFreq_ || draggingFreq_ ? 0.9f : 0.45f));
-    g.drawRoundedRectangle(freqPill.reduced(0.5f), 3.5f, 1.0f);
-    if (hasKeyboardFocus(false)) {
-        g.setColour(theme::kLilac.withAlpha(0.8f));
-        g.drawRoundedRectangle(dial.expanded(2.0f), 5.0f, 1.2f);
-    }
-}
-
-void DualEqKnob::resized() {
-    auto area = getLocalBounds();
-    title_.setBounds(area.removeFromTop(15));
-    const auto dial = dialBounds();
-    dbSlider_.setBounds(juce::Rectangle<float>(44.0f, 38.0f).withCentre(dial.getCentre()).toNearestInt());
-    dbReadout_.setBounds(dbPillBounds());
-    freqReadout_.setBounds(freqPillBounds());
-}
-
-void DualEqKnob::mouseMove(const juce::MouseEvent& event) {
-    const bool over = hitsOuterRing(event.position);
-    if (over != hoveringFreq_) {
-        hoveringFreq_ = over;
-        repaint();
-    }
-}
-
-void DualEqKnob::mouseExit(const juce::MouseEvent&) {
-    if (!hoveringFreq_) return;
-    hoveringFreq_ = false;
-    repaint();
-}
-
-void DualEqKnob::refreshMidiCc(const MidiCcMapping& mapping) {
-    if (!dbReadout_.isBeingEdited()) {
-        const double gain = dbSlider_.getValue();
-        refreshMidiCcControl(dbSlider_, dbId_, state_, mapping);
-        if (!juce::approximatelyEqual(dbSlider_.getValue(), gain)) dbSlider_.onValueChange();
-    }
-    if (draggingFreq_ || freqReadout_.isBeingEdited()) return;
-    const float hz = mapping.valueFor(freqId_);
-    if (!juce::approximatelyEqual(hz, freqHz_)) {
-        freqHz_ = hz;
-        updateFreqReadout();
-        repaint();
-    }
-}
-
-void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
-    if (event.eventComponent == &freqReadout_) {
-        if (isContextMenuTrigger(event) && freqAttachment_ != nullptr) {
-            auto* param = state_.getParameter(freqId_);
-            if (param == nullptr) return;
-            const auto [minMidi, maxMidi] = opensmacker::params::eqBandMidiLimits(freqId_);
-            const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
-            auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
-            auto& processor = static_cast<OpenSmackerProcessor&>(state_.processor);
-            auto& mapping = processor.midiCc;
-            const bool locked = processor.isParamLocked(freqId_);
-            menu.addSeparator();
-            constexpr int lockItemId = 100000;
-            menu.addItem(lockItemId, "Lock Param", true, locked);
-            juce::PopupMenu midiCc;
-            mapping.addMenuItems(midiCc, freqId_);
-            menu.addSubMenu("MIDI CC", midiCc);
-            juce::PopupMenu valueMenu;
-            std::vector<float> valueItems;
-            mapping.addValueMenuItems(valueMenu, freqId_, valueItems);
-            menu.addSubMenu("Value", valueMenu);
-            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&freqReadout_),
-                [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi,
-                 values = std::move(valueItems)](int itemId) {
-                    if (safe == nullptr) return;
-                    auto& owner = static_cast<OpenSmackerProcessor&>(safe->state_.processor);
-                    if (itemId == lockItemId) {
-                        owner.setParamLocked(safe->freqId_, !owner.isParamLocked(safe->freqId_));
-                        return;
-                    }
-                    auto& midiMapping = owner.midiCc;
-                    if (midiMapping.applyMenuItem(safe->freqId_, itemId)
-                        || midiMapping.applyValueMenuItem(safe->freqId_, itemId, values))
-                        return;
-                    const auto midi = suite::eq::midiFromNoteItem(itemId, 1, minMidi, maxMidi);
-                    if (!midi || safe->freqAttachment_ == nullptr) return;
-                    const float hz = suite::eq::noteToHz(*midi);
-                    safe->freqHz_ = hz;
-                    owner.midiCc.clearOverrideFor(safe->freqId_);
-                    safe->freqAttachment_->setValueAsCompleteGesture(hz);
-                    safe->updateFreqReadout();
-                    safe->repaint();
-                });
-        }
-        return;
-    }
-    if (isContextMenuTrigger(event)) {
-        if (onPopupMenu_) {
-            const bool frequency = event.eventComponent != &dbReadout_ && hitsOuterRing(event.position);
-            onPopupMenu_(frequency ? freqId_ : dbId_, event);
-        }
-        return;
-    }
-    if (event.eventComponent == &dbReadout_ || !hitsOuterRing(event.position)) return;
-    grabKeyboardFocus();
-    auto* param = state_.getParameter(freqId_);
-    if (param == nullptr || freqAttachment_ == nullptr) return;
-    draggingFreq_ = true;
-    dragNorm_ = param->convertTo0to1(freqHz_);
-    lastDragY_ = event.position.y;
-    freqAttachment_->beginGesture();
-    repaint();
-}
-
-void DualEqKnob::mouseDrag(const juce::MouseEvent& event) {
-    if (!draggingFreq_ || freqAttachment_ == nullptr) return;
-    auto* param = state_.getParameter(freqId_);
-    if (param == nullptr) return;
-    const float scale = event.mods.isShiftDown() ? 560.0f : 140.0f;
-    dragNorm_ = std::clamp(dragNorm_ + (lastDragY_ - event.position.y) / scale, 0.0f, 1.0f);
-    lastDragY_ = event.position.y;
-    const float nextHz = param->convertFrom0to1(dragNorm_);
-    freqHz_ = nextHz;
-    freqAttachment_->setValueAsPartOfGesture(nextHz);
-    updateFreqReadout();
-    repaint();
-}
-
-void DualEqKnob::mouseUp(const juce::MouseEvent&) {
-    if (!draggingFreq_ || freqAttachment_ == nullptr) return;
-    draggingFreq_ = false;
-    freqAttachment_->endGesture();
-    repaint();
-}
-
-void DualEqKnob::mouseDoubleClick(const juce::MouseEvent& event) {
-    if (isContextMenuTrigger(event)) return;
-    if (event.eventComponent != this || !hitsOuterRing(event.position) || freqAttachment_ == nullptr) return;
-    auto* param = state_.getParameter(freqId_);
-    if (param == nullptr) return;
-    const float defaultHz = param->convertFrom0to1(param->getDefaultValue());
-    freqHz_ = defaultHz;
-    static_cast<OpenSmackerProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
-    freqAttachment_->setValueAsCompleteGesture(defaultHz);
-    updateFreqReadout();
-    repaint();
-}
-
-void DualEqKnob::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) {
-    if (!hitsOuterRing(event.position) || wheel.deltaY == 0.0f) return;
-    stepSemitones(wheel.deltaY > 0.0f ? 1.0f : -1.0f);
-}
-
-bool DualEqKnob::keyPressed(const juce::KeyPress& key) {
-    if (key == juce::KeyPress::upKey || key == juce::KeyPress::rightKey) {
-        stepSemitones(1.0f);
-        return true;
-    }
-    if (key == juce::KeyPress::downKey || key == juce::KeyPress::leftKey) {
-        stepSemitones(-1.0f);
-        return true;
-    }
-    return false;
-}
+std::unique_ptr<Cell> makeDrumPads(OpenSmackerProcessor& processor, const ControlSpec& spec) { return std::make_unique<DrumPads>(processor, spec); }
 
 } // namespace opensmacker::ui

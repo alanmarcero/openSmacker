@@ -1,92 +1,76 @@
 #pragma once
 
-#include "SmackSynth.h"
-#include <algorithm>
+#include "SmackVoice.h"
+
 #include <array>
-#include <cmath>
-#include <ranges>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace opensmacker::core {
 
-enum class DistortionType {
-    Tape = 0,
-    Tube = 1,
-    HardClip = 2,
-    Wavefold = 3
+// A level, mix or amount below this is off.
+inline constexpr float kSilentLevel = 0.001f;
+inline constexpr float kHighPassOffHz = 20.5f;
+inline constexpr float kLowPassOffHz = 19900.0f;
+
+enum class ReverseSyncMode { off = 0, beatEnd, beat4Auto, halfBeat, quarterBeat };
+
+// Beat 4 Auto reverses only the hits on the last beat of a bar.
+[[nodiscard]] bool shouldReverse(ReverseSyncMode mode, double ppq, double beatsPerBar) noexcept;
+[[nodiscard]] double reverseTargetPpq(ReverseSyncMode mode, double ppq, double beatsPerBar) noexcept;
+[[nodiscard]] int samplesUntilPpq(double ppq, double targetPpq, double bpm, double sampleRate) noexcept;
+
+enum class DistortionType { tape = 0, tube, hardClip, wavefold };
+
+struct DriveSettings {
+    DistortionType type = DistortionType::tape;
+    float drive = 0.0f;
+    float tone = 0.0f;
+    float mix = 0.0f;
+
+    bool operator==(const DriveSettings&) const noexcept = default;
 };
 
-enum class ReverseSyncMode {
-    Off = 0,
-    BeatEnd = 1,
-    Beat4Auto = 2,
-    HalfBeat = 3,
-    QuarterBeat = 4
+struct DriveVoicing {
+    DriveVoicing(const DriveSettings& settings, double sampleRate) noexcept;
+
+    DistortionType type;
+    bool isOn;
+    double gain;
+    double makeup;
+    double darken;
+    double brighten;
+    double smoothing;
+    float offsetTracking;
 };
 
-struct HalfbandUp4x {
-    std::array<float, 4> stage1State0{};
-    std::array<float, 4> stage1State1{};
-    std::array<float, 4> stage2State0{};
-    std::array<float, 4> stage2State1{};
-
-    void reset() noexcept {
-        stage1State0.fill(0.0f);
-        stage1State1.fill(0.0f);
-        stage2State0.fill(0.0f);
-        stage2State1.fill(0.0f);
-    }
-
-    void primeDc(float dcValue) noexcept {
-        std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 4 }), [&](size_t idx) {
-            const float z0 = (1.0f - HalfbandDown4x::kBranch0[idx]) * dcValue;
-            const float z1 = (1.0f - HalfbandDown4x::kBranch1[idx]) * dcValue;
-            stage1State0[idx] = z0;
-            stage1State1[idx] = z1;
-            stage2State0[idx] = z0;
-            stage2State1[idx] = z1;
-        });
-    }
-
-    static std::pair<float, float> upsample2x(float input,
-                                              std::array<float, 4>& state0,
-                                              std::array<float, 4>& state1) noexcept {
-        float branch0 = input;
-        float branch1 = input;
-        std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 4 }), [&](size_t idx) {
-            const float out0 = HalfbandDown4x::kBranch0[idx] * branch0 + state0[idx];
-            state0[idx] = branch0 - HalfbandDown4x::kBranch0[idx] * out0;
-            branch0 = out0;
-
-            const float out1 = HalfbandDown4x::kBranch1[idx] * branch1 + state1[idx];
-            state1[idx] = branch1 - HalfbandDown4x::kBranch1[idx] * out1;
-            branch1 = out1;
-        });
-        return { branch0, branch1 };
-    }
-
-    [[nodiscard]] std::array<float, 4> process(float input) noexcept {
-        const auto [mid0, mid1] = upsample2x(input, stage1State0, stage1State1);
-        const auto [out0, out1] = upsample2x(mid0, stage2State0, stage2State1);
-        const auto [out2, out3] = upsample2x(mid1, stage2State0, stage2State1);
-        return { out0, out1, out2, out3 };
-    }
-};
-
-class DistortionShaper {
+// One channel. Dry and wet mix at the 4x rate, so they stay in phase.
+class DriveStage {
 public:
-    void reset() noexcept;
-    [[nodiscard]] float processSample(float input, DistortionType type, float drive, float tone, double sampleRate) noexcept;
+    [[nodiscard]] float process(float input, const DriveVoicing& voicing, float mix) noexcept;
 
 private:
-    [[nodiscard]] float shapeSubSample(float scaledInput, DistortionType type) noexcept;
+    dsp::Oversampler4x up_;
+    dsp::Oversampler4x down_;
+    DistortionType type_ = DistortionType::tape;
+    double lastInput_ = 0.0;
+    double lastArea_ = 0.0;
+    double toneState_ = 0.0;
+    float offset_ = 0.0f;
+    bool isRunning_ = false;
+};
 
-    HalfbandUp4x upsampler_{};
-    HalfbandDown4x downsampler_{};
-    double prevInput_ = 0.0;
-    double prevAntideriv_ = 0.0;
-    bool primed_ = false;
-    float toneFilterState_ = 0.0f;
+// Widens only above 250 Hz, so that the low end stays centred.
+class StereoWidth {
+public:
+    void prepare(double sampleRate) noexcept;
+    void reset() noexcept { lowSide_ = 0.0f; }
+    void process(float& left, float& right, float width) noexcept;
+
+private:
+    float coefficient_ = 0.0f;
+    float lowSide_ = 0.0f;
 };
 
 struct CompressorSettings {
@@ -94,43 +78,112 @@ struct CompressorSettings {
     float ratio = 4.0f;
     float attackMs = 5.0f;
     float releaseMs = 80.0f;
-    float makeupDb = 3.0f;
-    float mix = 1.0f;
+    float makeupDb = 0.0f;
+    float mix = 0.0f;
 
     bool operator==(const CompressorSettings&) const noexcept = default;
 };
 
 class StereoCompressor {
 public:
-    void prepare(double sampleRate);
+    void prepare(double sampleRate) noexcept;
     void reset() noexcept;
     void process(float& left, float& right, const CompressorSettings& settings) noexcept;
 
 private:
     double sampleRate_ = 48000.0;
-    float envelopeDb_ = -100.0f;
+    float envelopeDb_ = -120.0f;
 };
 
-struct LimiterSettings {
-    float ceilingDb = -0.3f;
-    float releaseMs = 20.0f;
-    bool enabled = true;
+// Each repeat swaps sides.
+class TempoEcho {
+public:
+    static constexpr double kBeats = 0.375;
+    static constexpr double kSlowestBpm = 20.0;
 
-    bool operator==(const LimiterSettings&) const noexcept = default;
+    void prepare(double sampleRate);
+    void reset() noexcept;
+    void process(float& left, float& right, double bpm, float mix) noexcept;
+
+private:
+    double sampleRate_ = 48000.0;
+    std::vector<float> left_;
+    std::vector<float> right_;
+    size_t writeIndex_ = 0;
+    double delay_ = 0.0;
+};
+
+struct ReverbSettings {
+    float size = 0.65f;
+    float decayMs = 680.0f;
+    float damp = 0.4f;
+    // Zero leaves the gate open.
+    float gateMs = 0.0f;
+    float mix = 0.0f;
+
+    bool operator==(const ReverbSettings&) const noexcept = default;
+};
+
+// A feedback delay network.
+class GatedReverb {
+public:
+    static constexpr float kGateReleaseMs = 14.0f;
+
+    void prepare(double sampleRate);
+    void reset() noexcept;
+    // The gate counts from the strike, which is still ahead in a swell or a flam.
+    void openGate(int samplesUntilStrike) noexcept { sinceHit_ = -samplesUntilStrike; }
+    void process(float& left, float& right, const ReverbSettings& settings) noexcept;
+
+private:
+    static constexpr size_t kNumLines = 8;
+
+    struct Diffuser {
+        std::vector<float> buffer;
+        size_t index = 0;
+        float feedback = 0.0f;
+        [[nodiscard]] float process(float input) noexcept;
+    };
+
+    struct Line {
+        std::vector<float> delay;
+        std::vector<float> smear;
+        size_t delayIndex = 0;
+        size_t smearIndex = 0;
+        double lfoPhase = 0.0;
+        double length = 0.0;
+        float lowState = 0.0f;
+        float highState = 0.0f;
+        float lowGain = 0.0f;
+        float midGain = 0.0f;
+        float highGain = 0.0f;
+    };
+
+    void design(const ReverbSettings& settings) noexcept;
+
+    double sampleRate_ = 48000.0;
+    std::array<std::array<Diffuser, 3>, 2> diffusers_{};
+    std::array<Line, kNumLines> lines_{};
+    std::array<float, 2> rumble_{};
+    float rumbleCoefficient_ = 0.0f;
+    float lowCoefficient_ = 0.0f;
+    float highCoefficient_ = 0.0f;
+    ReverbSettings designed_{ .size = -1.0f };
+    int64_t sinceHit_ = 0;
+    bool isSilent_ = true;
 };
 
 struct ThreeBandEqSettings {
-    float lowFreqHz = 80.0f;
-    float lowGainDb = 0.0f;
-    float midFreqHz = 1000.0f;
-    float midGainDb = 0.0f;
-    float highFreqHz = 7500.0f;
-    float highGainDb = 0.0f;
+    float lowHz = 80.0f;
+    float lowDb = 0.0f;
+    float midHz = 1000.0f;
+    float midDb = 0.0f;
+    float highHz = 7500.0f;
+    float highDb = 0.0f;
 
     bool operator==(const ThreeBandEqSettings&) const noexcept = default;
 };
 
-// Stereo 3-band EQ glides cutoff frequencies in log space to prevent zipper artifacts.
 class ThreeBandEq {
 public:
     void prepare(double sampleRate) noexcept;
@@ -138,50 +191,97 @@ public:
     void process(float& left, float& right, const ThreeBandEqSettings& settings) noexcept;
 
 private:
-    enum class BandType { lowShelf, peak, highShelf };
+    enum class BandType { lowShelf, bell, highShelf };
+
     struct Band {
-        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
-        double z1L = 0.0, z2L = 0.0, z1R = 0.0, z2R = 0.0;
-        float smoothedLogFreq = 0.0f;
-        float smoothedDb = 0.0f;
-        bool initialized = false;
+        BandType type = BandType::bell;
+        std::array<double, 5> weights{ 1.0, 0.0, 0.0, 0.0, 0.0 };
+        std::array<std::array<double, 2>, 2> state{};
+        float logHz = 0.0f;
+        float db = 0.0f;
+        bool isPrimed = false;
     };
 
-    void updateBand(Band& band, BandType type, float minHz, float maxHz, float targetHz, float targetDb) noexcept;
-    static void filterBand(Band& band, float& left, float& right) noexcept;
-
     double sampleRate_ = 48000.0;
-    float glideCoeff_ = 0.001f;
-    std::array<Band, 3> bands_{};
+    float glide_ = 1.0f;
+    std::array<Band, 3> bands_{ Band{ .type = BandType::lowShelf }, Band{ .type = BandType::bell }, Band{ .type = BandType::highShelf } };
 };
 
-class BrickwallLimiter {
+class PeakLimiter {
+public:
+    static constexpr int kLatency = 64;
+
+    void prepare(double sampleRate) noexcept;
+    void reset() noexcept;
+    // Without lookahead there is no delay, but the gain drops at once and peaks between two samples pass.
+    void process(std::span<float> left, std::span<float> right, float ceiling, bool hasLookahead) noexcept;
+
+private:
+    static constexpr size_t kTaps = 12;
+    static constexpr size_t kPhases = 4;
+    static constexpr size_t kDetectorDelay = 5;
+    static constexpr size_t kWindow = static_cast<size_t>(kLatency) - kDetectorDelay + 1;
+
+    std::array<std::array<float, kTaps>, kPhases> interpolation_{};
+    std::array<std::array<float, static_cast<size_t>(kLatency) + 1>, 2> history_{};
+    std::array<float, kWindow> requiredGain_{};
+    std::array<float, kWindow> easedGain_{};
+    double easedSum_ = 0.0;
+    size_t historyIndex_ = 0;
+    size_t windowIndex_ = 0;
+    float fastGain_ = 1.0f;
+    float slowGain_ = 1.0f;
+    float fastRelease_ = 0.0f;
+    float slowAttack_ = 0.0f;
+    float slowRelease_ = 0.0f;
+};
+
+struct EffectSettings {
+    DriveSettings drive;
+    float stereoWidth = 1.0f;
+    CompressorSettings compressor;
+    float echoMix = 0.0f;
+    ReverbSettings reverb;
+    ThreeBandEqSettings eq;
+    float outputGain = 1.0f;
+    bool limiterEnabled = true;
+    float ceiling = 0.966f;
+    ReverseSyncMode reverseMode = ReverseSyncMode::off;
+    float reverseMix = 1.0f;
+    bool reverseEnabled = false;
+
+    bool operator==(const EffectSettings&) const noexcept = default;
+};
+
+struct RackControls {
+    double bpm = 120.0;
+    float gain = 1.0f;
+    float brightnessHz = 20000.0f;
+};
+
+// Everything between the layer buses and the limiter.
+class EffectsRack {
 public:
     void prepare(double sampleRate);
     void reset() noexcept;
-    void process(float& left, float& right, const LimiterSettings& settings) noexcept;
+    void openGate(int samplesUntilStrike) noexcept { reverb_.openGate(samplesUntilStrike); }
+    void process(const StemPointers& stems, std::span<float> left, std::span<float> right, const EffectSettings& settings,
+                 const RackControls& controls) noexcept;
 
 private:
+    enum Control : size_t { driveMix, width, echoMix, reverbMix, gain, brightness, numControls };
+
     double sampleRate_ = 48000.0;
-    float gain_ = 1.0f;
+    // The last two are for the wires, so that they do not smear the body.
+    std::array<DriveStage, 4> drives_{};
+    StereoWidth width_;
+    StereoCompressor compressor_;
+    TempoEcho echo_;
+    GatedReverb reverb_;
+    ThreeBandEq eq_;
+    std::array<dsp::Svf, 2> brightnessFilters_{};
+    std::array<dsp::Glide, numControls> glides_{};
+    bool isPrimed_ = false;
 };
-
-[[nodiscard]] bool shouldTriggerReverse(
-    ReverseSyncMode mode,
-    bool manualCue,
-    double ppqPosition,
-    double beatsPerBar) noexcept;
-
-[[nodiscard]] double reverseTargetPpq(
-    ReverseSyncMode mode,
-    double ppqPosition,
-    double beatsPerBar) noexcept;
-
-[[nodiscard]] int computeSyncedReverseSamples(
-    ReverseSyncMode mode,
-    double ppqPosition,
-    double bpm,
-    double beatsPerBar,
-    double sampleRate) noexcept;
 
 } // namespace opensmacker::core

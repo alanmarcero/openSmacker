@@ -1,376 +1,521 @@
 #include "Effects.h"
 
-#include <algorithm>
-#include <cmath>
-#include <numbers>
-#include <ranges>
+#include <bit>
+#include <numeric>
 
 namespace opensmacker::core {
 namespace {
-constexpr float kPi = std::numbers::pi_v<float>;
 
-float finiteOr(float value, float fallback = 0.0f) noexcept {
-    return std::isfinite(value) ? value : fallback;
-}
+// A hit this early counts as on the beat. A swell to that beat would be too short to hear.
+constexpr double kEarlyBeats = 0.04;
+constexpr float kFlatDb = 0.002f;
 
-float dbToLin(float db) noexcept {
-    return std::pow(10.0f, finiteOr(db) / 20.0f);
-}
+constexpr std::array<double, 8> kLineDelays{ 907.0, 1153.0, 1399.0, 1697.0, 1987.0, 2293.0, 2609.0, 2953.0 };
+constexpr std::array<double, 8> kLineSmears{ 23.0, 29.0, 37.0, 43.0, 53.0, 61.0, 71.0, 83.0 };
+constexpr std::array<double, 8> kLineLfoHz{ 0.17, 0.23, 0.31, 0.41, 0.53, 0.67, 0.79, 0.97 };
+constexpr std::array<std::array<double, 3>, 2> kDiffuserDelays{ { { 149.0, 379.0, 541.0 }, { 113.0, 277.0, 467.0 } } };
+constexpr std::array<float, 3> kDiffuserFeedback{ 0.62f, 0.56f, 0.51f };
+constexpr double kLfoDepthSeconds = 0.00028;
+constexpr double kTapeGain = 1.35;
+constexpr double kTapeBias = 0.12;
+const double kTapeNorm = std::tanh(kTapeGain + kTapeBias);
+const double kTapeOffset = std::tanh(kTapeBias);
 
-float linToDb(float linear) noexcept {
-    return 20.0f * std::log10(std::max(std::abs(finiteOr(linear)), 1.0e-7f));
-}
+struct Shaped {
+    double value;
+    double antiderivative;
+};
 
-float coefficient(float timeMs, double sampleRate) noexcept {
-    const double sr = std::clamp(sampleRate, 8000.0, 384000.0);
-    const double seconds = std::max(0.05, static_cast<double>(finiteOr(timeMs, 10.0f))) * 0.001;
-    return static_cast<float>(std::exp(-1.0 / (seconds * sr)));
-}
-
-std::pair<double, double> evaluateCurveAndAntideriv(double val, DistortionType type) noexcept {
+// The antiderivative of tanh(u) is log(cosh(u)), here in a form that does not overflow.
+[[nodiscard]] Shaped shape(DistortionType type, double x) noexcept {
     switch (type) {
-        case DistortionType::Tape: {
-            constexpr double bias = 0.12;
-            const double norm = std::tanh(1.35 + bias);
-            const double u = val * 1.35 + bias;
-            const double absU = std::abs(u);
-            const double logCoshU = absU + std::log1p(std::exp(-2.0 * absU)) - std::numbers::ln2;
-            const double fx = (std::tanh(u) - std::tanh(bias)) / norm;
-            const double antideriv = (logCoshU / 1.35 - val * std::tanh(bias)) / norm;
-            return { fx, antideriv };
+        case DistortionType::tape: {
+            const double u = kTapeGain * x + kTapeBias;
+            const double area = std::abs(u) + std::log1p(std::exp(-2.0 * std::abs(u))) - std::numbers::ln2;
+            return { (std::tanh(u) - kTapeOffset) / kTapeNorm, (area / kTapeGain - x * kTapeOffset) / kTapeNorm };
         }
-        case DistortionType::Tube: {
-            if (val >= 0.0) {
-                const double posU = val * 1.8;
-                const double logCoshPos = posU + std::log1p(std::exp(-2.0 * posU)) - std::numbers::ln2;
-                return { std::tanh(posU), logCoshPos / 1.8 };
-            }
-            const double negMag = std::abs(val * 1.25);
-            const double logCoshNeg = negMag + std::log1p(std::exp(-2.0 * negMag)) - std::numbers::ln2;
-            return { std::tanh(val * 1.25) * 0.88, 0.88 * logCoshNeg / 1.25 };
+        case DistortionType::tube: {
+            const double gain = x >= 0.0 ? 1.8 : 1.25;
+            const double height = x >= 0.0 ? 1.0 : 0.88;
+            const double u = gain * x;
+            const double area = std::abs(u) + std::log1p(std::exp(-2.0 * std::abs(u))) - std::numbers::ln2;
+            return { height * std::tanh(u), height * area / gain };
         }
-        case DistortionType::HardClip: {
-            const double u = val * 1.35;
-            const double fx = std::clamp(u, -1.0, 1.0);
-            const double absU = std::abs(u);
-            const double clipInt = absU <= 1.0 ? 0.5 * u * u : (absU - 0.5);
-            return { fx, clipInt / 1.35 };
+        case DistortionType::hardClip: {
+            constexpr double gain = 1.35;
+            const double u = gain * x;
+            const double size = std::abs(u);
+            const double area = size <= 1.0 ? 0.5 * u * u : size - 0.5;
+            return { std::clamp(u, -1.0, 1.0), area / gain };
         }
-        case DistortionType::Wavefold: {
-            // Periodic Filippov antiderivative integrates triangle fold knees to prevent foldback aliasing.
-            const double u = val * 0.82;
-            double period = std::fmod(u + 1.0, 4.0);
-            if (period < 0.0)
-                period += 4.0;
-            const double fx = 1.0 - std::abs(period - 2.0);
-            const double foldInt = period <= 2.0
-                ? 0.5 * (period - 1.0) * (period - 1.0)
-                : 1.0 - 0.5 * (period - 3.0) * (period - 3.0);
-            return { fx, foldInt / 0.82 };
+        case DistortionType::wavefold: {
+            constexpr double gain = 0.82;
+            const double cycle = 0.25 * (gain * x + 1.0);
+            const double position = 4.0 * (cycle - std::floor(cycle));
+            const double rising = 0.5 * (position - 1.0) * (position - 1.0);
+            const double falling = 1.0 - 0.5 * (position - 3.0) * (position - 3.0);
+            return { 1.0 - std::abs(position - 2.0), (position <= 2.0 ? rising : falling) / gain };
         }
     }
-    return { val, 0.5 * val * val };
+    return { x, 0.5 * x * x };
+}
+
+// The length of a line is a power of two, so that a mask can wrap the index.
+[[nodiscard]] float readDelay(const std::vector<float>& line, size_t writeIndex, double delay) noexcept {
+    const auto whole = static_cast<size_t>(delay);
+    const auto part = static_cast<float>(delay - static_cast<double>(whole));
+    const size_t mask = line.size() - 1;
+    const size_t newer = writeIndex - whole;
+    return std::lerp(line[newer & mask], line[(newer - 1) & mask], part);
 }
 
 } // namespace
 
-void DistortionShaper::reset() noexcept {
-    upsampler_.reset();
-    downsampler_.reset();
-    prevInput_ = 0.0;
-    prevAntideriv_ = 0.0;
-    primed_ = false;
-    toneFilterState_ = 0.0f;
+bool shouldReverse(ReverseSyncMode mode, double ppq, double beatsPerBar) noexcept {
+    if (mode == ReverseSyncMode::off) return false;
+    if (mode != ReverseSyncMode::beat4Auto) return true;
+    const double bar = std::max(1.0, beatsPerBar);
+    const double position = ppq + kEarlyBeats;
+    return std::floor(position - std::floor(position / bar) * bar) >= std::ceil(bar) - 1.0;
 }
 
-float DistortionShaper::shapeSubSample(float scaledInput, DistortionType type) noexcept {
-    const double curr = std::clamp(static_cast<double>(scaledInput), -24.0, 24.0);
-    const auto [pointwise, currAntideriv] = evaluateCurveAndAntideriv(curr, type);
-    const double delta = curr - prevInput_;
-    double out = pointwise;
-    if (std::abs(delta) > 1.0e-5)
-        out = (currAntideriv - prevAntideriv_) / delta;
-    if (std::abs(delta) <= 1.0e-5) {
-        const auto [midPointwise, unusedAntideriv] = evaluateCurveAndAntideriv(0.5 * (curr + prevInput_), type);
-        (void) unusedAntideriv;
-        out = midPointwise;
-    }
-    prevInput_ = curr;
-    prevAntideriv_ = currAntideriv;
-    const bool isFinite = std::isfinite(out);
-    return isFinite ? static_cast<float>(out) : 0.0f;
+double reverseTargetPpq(ReverseSyncMode mode, double ppq, double beatsPerBar) noexcept {
+    // In the order of ReverseSyncMode.
+    const std::array<double, 5> gridByMode{ 1.0, 1.0, std::max(1.0, beatsPerBar), 0.5, 0.25 };
+    const double grid = gridByMode[static_cast<size_t>(mode)];
+    return (std::floor((ppq + kEarlyBeats) / grid) + 1.0) * grid;
 }
 
-float DistortionShaper::processSample(float input, DistortionType type, float drive, float tone, double sampleRate) noexcept {
-    input = finiteOr(input);
-    drive = std::clamp(finiteOr(drive), 0.0f, 1.0f);
-    tone = std::clamp(finiteOr(tone), -1.0f, 1.0f);
-    if (drive < 0.001f)
+int samplesUntilPpq(double ppq, double targetPpq, double bpm, double sampleRate) noexcept {
+    const double seconds = std::max(0.0, targetPpq - ppq) * 60.0 / bpm;
+    return static_cast<int>(std::lround(seconds * sampleRate));
+}
+
+DriveVoicing::DriveVoicing(const DriveSettings& settings, double sampleRate) noexcept
+    : type(settings.type),
+      isOn(settings.drive >= kSilentLevel),
+      gain(static_cast<double>(dsp::dbToGain(settings.drive * 30.0f))),
+      makeup(1.0 / (1.0 + 0.55 * static_cast<double>(settings.drive))),
+      darken(static_cast<double>(std::clamp(-3.0f * settings.tone, 0.0f, 1.0f))),
+      brighten(static_cast<double>(1.35f * std::max(0.0f, settings.tone))),
+      offsetTracking(dsp::lowPassCoefficient(5.0, sampleRate)) {
+    const double toneHz = settings.tone < 0.0f ? 8000.0 + 6200.0 * static_cast<double>(settings.tone) : 7000.0;
+    smoothing = static_cast<double>(dsp::lowPassCoefficient(toneHz, 4.0 * sampleRate));
+}
+
+float DriveStage::process(float input, const DriveVoicing& voicing, float mix) noexcept {
+    if (mix < kSilentLevel || !voicing.isOn) {
+        isRunning_ = false;
         return input;
-
-    const float gain = dbToLin(drive * 30.0f);
-    if (!primed_) {
-        upsampler_.primeDc(input);
-        const double initVal = std::clamp(static_cast<double>(input * gain), -24.0, 24.0);
-        const auto [initShaped, initAntideriv] = evaluateCurveAndAntideriv(initVal, type);
-        prevInput_ = initVal;
-        prevAntideriv_ = initAntideriv;
-        const float initFloat = static_cast<float>(initShaped);
-        std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 4 }), [&](size_t idx) {
-            const float z0 = (1.0f - HalfbandDown4x::kBranch0[idx]) * initFloat;
-            const float z1 = (1.0f - HalfbandDown4x::kBranch1[idx]) * initFloat;
-            downsampler_.stage1State0[idx] = z0;
-            downsampler_.stage1State1[idx] = z1;
-            downsampler_.stage2State0[idx] = z0;
-            downsampler_.stage2State1[idx] = z1;
-        });
-        primed_ = true;
     }
+    if (!isRunning_) {
+        // Settle the filters on the current level, so that drive that starts during a hit does not click.
+        *this = {};
+        std::ranges::for_each(std::views::iota(0, 48), [&](int) { (void)down_.down(up_.up(static_cast<double>(input))); });
+        lastInput_ = static_cast<double>(input) * voicing.gain;
+    }
+    if (!isRunning_ || type_ != voicing.type) lastArea_ = shape(voicing.type, lastInput_).antiderivative;
+    isRunning_ = true;
+    type_ = voicing.type;
 
-    const auto upsampled = upsampler_.process(input);
-    std::array<float, 4> shapedSub{};
-    std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 4 }), [&](size_t idx) {
-        shapedSub[idx] = shapeSubSample(upsampled[idx] * gain, type);
+    auto samples = up_.up(static_cast<double>(input));
+    std::ranges::for_each(samples, [&](double& sample) {
+        // Averaging the curve between two samples removes most of the aliasing that remains at 4x.
+        const double current = sample * voicing.gain;
+        const double step = current - lastInput_;
+        const Shaped now = shape(voicing.type, current);
+        const double shaped = std::abs(step) < 1.0e-5 ? now.value : (now.antiderivative - lastArea_) / step;
+        lastInput_ = current;
+        lastArea_ = now.antiderivative;
+
+        toneState_ += voicing.smoothing * (shaped - toneState_);
+        const double toned = std::lerp(shaped, toneState_, voicing.darken) + (shaped - toneState_) * voicing.brighten;
+        sample = std::lerp(sample, toned * voicing.makeup, static_cast<double>(mix));
     });
-    float shaped = downsampler_.process(shapedSub);
-
-    shaped *= 1.0f / (1.0f + drive * 0.55f);
-    const float cutoff = tone < 0.0f ? 1800.0f + (1.0f + tone) * 6200.0f : 7000.0f;
-    const double sr = std::clamp(sampleRate, 8000.0, 384000.0);
-    const float alpha = std::clamp(1.0f - std::exp(-2.0f * kPi * cutoff / static_cast<float>(sr)), 0.001f, 0.95f);
-    toneFilterState_ += alpha * (shaped - toneFilterState_);
-    if (tone < 0.0f)
-        shaped = toneFilterState_;
-    if (tone > 0.0f)
-        shaped += (shaped - toneFilterState_) * tone * 1.35f;
-
-    if (!std::isfinite(shaped)) {
-        reset();
-        return 0.0f;
-    }
-    return std::clamp(shaped, -2.0f, 2.0f);
+    // Tape and tube are not symmetric, so they push the signal off centre.
+    const float output = down_.down(samples);
+    offset_ += voicing.offsetTracking * (output - offset_);
+    return output - offset_;
 }
 
-void StereoCompressor::prepare(double sampleRate) {
-    sampleRate_ = std::clamp(sampleRate, 8000.0, 384000.0);
+void StereoWidth::prepare(double sampleRate) noexcept {
+    coefficient_ = dsp::lowPassCoefficient(250.0, sampleRate);
     reset();
 }
 
-void StereoCompressor::reset() noexcept {
-    envelopeDb_ = -120.0f;
+void StereoWidth::process(float& left, float& right, float width) noexcept {
+    const float mid = 0.5f * (left + right);
+    const float side = 0.5f * (left - right);
+    lowSide_ += coefficient_ * (side - lowSide_);
+    const float widened = lowSide_ * std::min(1.0f, width) + (side - lowSide_) * width;
+    left = mid + widened;
+    right = mid - widened;
 }
 
-void StereoCompressor::process(float& left, float& right, const CompressorSettings& settings) noexcept {
-    left = finiteOr(left);
-    right = finiteOr(right);
-    const float dryL = left;
-    const float dryR = right;
-    const float peak = std::max(std::abs(left), std::abs(right));
-    const float detectorDb = linToDb(peak);
-    const float attack = coefficient(std::clamp(finiteOr(settings.attackMs, 5.0f), 0.1f, 50.0f), sampleRate_);
-    const float release = coefficient(std::clamp(finiteOr(settings.releaseMs, 80.0f), 10.0f, 500.0f), sampleRate_);
-    const float smoothing = detectorDb > envelopeDb_ ? attack : release;
-    envelopeDb_ = detectorDb + smoothing * (envelopeDb_ - detectorDb);
+void StereoCompressor::prepare(double sampleRate) noexcept {
+    sampleRate_ = sampleRate;
+    reset();
+}
 
-    const float threshold = std::clamp(finiteOr(settings.thresholdDb, -14.0f), -40.0f, 0.0f);
-    const float ratio = std::clamp(finiteOr(settings.ratio, 4.0f), 1.0f, 20.0f);
-    const float over = envelopeDb_ - threshold;
-    constexpr float kneeDb = 4.0f;
-    float reductionDb = 0.0f;
-    if (over > kneeDb * 0.5f)
-        reductionDb = -over * (1.0f - 1.0f / ratio);
-    if (over <= kneeDb * 0.5f && over > -kneeDb * 0.5f) {
-        const float knee = over + kneeDb * 0.5f;
-        reductionDb = -(knee * knee / (2.0f * kneeDb)) * (1.0f - 1.0f / ratio);
+void StereoCompressor::reset() noexcept { envelopeDb_ = -120.0f; }
+
+void StereoCompressor::process(float& left, float& right, const CompressorSettings& settings) noexcept {
+    if (settings.mix < kSilentLevel) return;
+    const float detectorDb = 20.0f * std::log10(std::max({ std::abs(left), std::abs(right), 1.0e-6f }));
+    const float milliseconds = detectorDb > envelopeDb_ ? settings.attackMs : settings.releaseMs;
+    envelopeDb_ += dsp::onePole(static_cast<double>(milliseconds), sampleRate_) * (detectorDb - envelopeDb_);
+    const float overDb = std::max(0.0f, envelopeDb_ - settings.thresholdDb);
+    const float gainDb = settings.makeupDb - overDb * (1.0f - 1.0f / std::max(1.0f, settings.ratio));
+    const float gain = std::lerp(1.0f, dsp::dbToGain(gainDb), settings.mix);
+    left *= gain;
+    right *= gain;
+}
+
+void TempoEcho::prepare(double sampleRate) {
+    sampleRate_ = sampleRate;
+    const size_t length = std::bit_ceil(static_cast<size_t>(std::ceil(kBeats * 60.0 / kSlowestBpm * sampleRate)) + 2);
+    left_.assign(length, 0.0f);
+    right_.assign(length, 0.0f);
+    reset();
+}
+
+void TempoEcho::reset() noexcept {
+    std::ranges::fill(left_, 0.0f);
+    std::ranges::fill(right_, 0.0f);
+    writeIndex_ = 0;
+    delay_ = 0.0;
+}
+
+void TempoEcho::process(float& left, float& right, double bpm, float mix) noexcept {
+    const double target = kBeats * 60.0 / bpm * sampleRate_;
+    delay_ = delay_ <= 0.0 ? target : delay_ + 0.0005 * (target - delay_);
+    const float repeatLeft = readDelay(left_, writeIndex_, delay_);
+    const float repeatRight = readDelay(right_, writeIndex_, delay_);
+    left_[writeIndex_] = left + 0.35f * repeatRight;
+    right_[writeIndex_] = right + 0.35f * repeatLeft;
+    writeIndex_ = (writeIndex_ + 1) & (left_.size() - 1);
+    left += 0.65f * mix * repeatLeft;
+    right += 0.65f * mix * repeatRight;
+}
+
+float GatedReverb::Diffuser::process(float input) noexcept {
+    const float delayed = buffer[index];
+    const float stored = input + feedback * delayed;
+    buffer[index] = stored;
+    index = index + 1 < buffer.size() ? index + 1 : 0;
+    return delayed - feedback * stored;
+}
+
+void GatedReverb::prepare(double sampleRate) {
+    sampleRate_ = sampleRate;
+    rumbleCoefficient_ = dsp::lowPassCoefficient(95.0, sampleRate);
+    lowCoefficient_ = dsp::lowPassCoefficient(300.0, sampleRate);
+    highCoefficient_ = dsp::lowPassCoefficient(3200.0, sampleRate);
+    const double ratio = sampleRate / dsp::kReferenceRate;
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumLines), [&](size_t index) {
+        auto& line = lines_[index];
+        line.delay.assign(std::bit_ceil(static_cast<size_t>(std::ceil(kLineDelays[index] * ratio + kLfoDepthSeconds * sampleRate)) + 2), 0.0f);
+        line.smear.assign(static_cast<size_t>(std::ceil(kLineSmears[index] * ratio)), 0.0f);
+    });
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 6 }), [&](size_t index) {
+        auto& diffuser = diffusers_[index / 3][index % 3];
+        diffuser.buffer.assign(static_cast<size_t>(std::ceil(kDiffuserDelays[index / 3][index % 3] * ratio)), 0.0f);
+        diffuser.feedback = kDiffuserFeedback[index % 3];
+    });
+    designed_.size = -1.0f;
+    reset();
+}
+
+void GatedReverb::reset() noexcept {
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumLines), [&](size_t index) {
+        auto& line = lines_[index];
+        std::ranges::fill(line.delay, 0.0f);
+        std::ranges::fill(line.smear, 0.0f);
+        line.lowState = 0.0f;
+        line.highState = 0.0f;
+        line.lfoPhase = 0.125 * static_cast<double>(index);
+    });
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 6 }),
+                          [&](size_t index) { std::ranges::fill(diffusers_[index / 3][index % 3].buffer, 0.0f); });
+    rumble_.fill(0.0f);
+    isSilent_ = true;
+}
+
+void GatedReverb::design(const ReverbSettings& settings) noexcept {
+    designed_ = settings;
+    const float room = std::clamp(settings.size, 0.1f, 1.0f);
+    const float midSeconds = settings.decayMs * 0.001f * (0.55f + 0.65f * room);
+    const float lowSeconds = std::max(0.035f, midSeconds * (0.38f + 0.14f * room));
+    const float highSeconds = std::max(0.025f, midSeconds * std::lerp(0.88f, 0.14f, std::clamp(settings.damp, 0.0f, 1.0f)));
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumLines), [&](size_t index) {
+        auto& line = lines_[index];
+        const double seconds = kLineDelays[index] / dsp::kReferenceRate * static_cast<double>(0.58f + 0.42f * room);
+        const auto gainFor = [&](float decaySeconds) { return std::min(0.965f, std::pow(10.0f, -3.0f * static_cast<float>(seconds) / decaySeconds)); };
+        line.length = seconds * sampleRate_;
+        line.lowGain = gainFor(lowSeconds);
+        line.midGain = gainFor(midSeconds);
+        line.highGain = gainFor(highSeconds);
+    });
+}
+
+void GatedReverb::process(float& left, float& right, const ReverbSettings& settings) noexcept {
+    if (settings.mix < kSilentLevel) {
+        if (!isSilent_) reset();
+        return;
     }
-    const float makeup = std::clamp(finiteOr(settings.makeupDb), 0.0f, 24.0f);
-    const float wetGain = dbToLin(reductionDb + makeup);
-    const float mix = std::clamp(finiteOr(settings.mix, 1.0f), 0.0f, 1.0f);
-    left = dryL + (dryL * wetGain - dryL) * mix;
-    right = dryR + (dryR * wetGain - dryR) * mix;
-    if (!std::isfinite(left) || !std::isfinite(right)) {
-        reset();
-        left = right = 0.0f;
+    const float gateSamples = settings.gateMs * 0.001f * static_cast<float>(sampleRate_);
+    const float closing = (static_cast<float>(sinceHit_) - gateSamples) / (kGateReleaseMs * 0.001f * static_cast<float>(sampleRate_));
+    const bool hasGate = settings.gateMs > 0.0f;
+    ++sinceHit_;
+    const float dryGain = 1.0f - 0.4f * settings.mix;
+    if (hasGate && closing >= 1.0f) {
+        if (!isSilent_) reset();
+        left *= dryGain;
+        right *= dryGain;
+        return;
     }
+    const float closed = hasGate && closing > 0.0f ? closing : 0.0f;
+    const float gate = 0.5f + 0.5f * std::cos(std::numbers::pi_v<float> * closed);
+    isSilent_ = false;
+    const bool isDesigned = designed_.size == settings.size && designed_.decayMs == settings.decayMs && designed_.damp == settings.damp;
+    if (!isDesigned) design(settings);
+
+    rumble_[0] += rumbleCoefficient_ * (left - rumble_[0]);
+    rumble_[1] += rumbleCoefficient_ * (right - rumble_[1]);
+    const auto diffuse = [](std::array<Diffuser, 3>& chain, float input) {
+        return std::accumulate(chain.begin(), chain.end(), input, [](float value, Diffuser& stage) { return stage.process(value); });
+    };
+    const float inputLeft = diffuse(diffusers_[0], left - rumble_[0]);
+    const float inputRight = diffuse(diffusers_[1], right - rumble_[1]);
+
+    const double lfoDepth = kLfoDepthSeconds * sampleRate_;
+    std::array<float, kNumLines> outputs{};
+    std::ranges::transform(lines_, kLineLfoHz, outputs.begin(), [&](Line& line, double lfoHz) {
+        line.lfoPhase += lfoHz / sampleRate_;
+        line.lfoPhase -= std::floor(line.lfoPhase);
+        const double lfo = std::sin(dsp::kTwoPi * line.lfoPhase);
+        const float delayed = readDelay(line.delay, line.delayIndex, line.length + lfo * lfoDepth);
+
+        // A short all-pass in each line spreads the echoes, so that long tails do not ring.
+        const float smearFeedback = 0.36f + 0.09f * static_cast<float>(lfo);
+        const float smeared = line.smear[line.smearIndex];
+        const float stored = delayed + smearFeedback * smeared;
+        line.smear[line.smearIndex] = stored;
+        line.smearIndex = line.smearIndex + 1 < line.smear.size() ? line.smearIndex + 1 : 0;
+        return smeared - smearFeedback * stored;
+    });
+
+    // The Householder reflection mixes the lines without adding energy.
+    const float reflection = 0.25f * std::accumulate(outputs.begin(), outputs.end(), 0.0f);
+    const std::array<float, 2> feed{ std::lerp(inputLeft, inputRight, 0.15f), std::lerp(inputRight, inputLeft, 0.15f) };
+    std::array<float, 2> wet{};
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumLines), [&](size_t index) {
+        auto& line = lines_[index];
+        const float mixed = outputs[index] - reflection;
+        line.lowState += lowCoefficient_ * (mixed - line.lowState);
+        line.highState += highCoefficient_ * (mixed - line.highState);
+        const float decayed = line.lowState * line.lowGain + (line.highState - line.lowState) * line.midGain
+            + (mixed - line.highState) * line.highGain;
+        const size_t side = index % 2;
+        const float polarity = index % 4 < 2 ? 1.0f : -1.0f;
+        line.delay[line.delayIndex] = feed[side] * polarity + decayed;
+        line.delayIndex = (line.delayIndex + 1) & (line.delay.size() - 1);
+        wet[side] += 0.24f * polarity * mixed;
+    });
+    left = left * dryGain + std::lerp(wet[0], wet[1], 0.12f) * gate * settings.mix;
+    right = right * dryGain + std::lerp(wet[1], wet[0], 0.12f) * gate * settings.mix;
 }
 
 void ThreeBandEq::prepare(double sampleRate) noexcept {
-    sampleRate_ = std::max(8000.0, sampleRate);
-    glideCoeff_ = 1.0f - std::exp(-1.0f / (0.020f * static_cast<float>(sampleRate_)));
+    sampleRate_ = sampleRate;
+    glide_ = dsp::onePole(20.0, sampleRate);
     reset();
 }
 
 void ThreeBandEq::reset() noexcept {
-    std::ranges::for_each(bands_, [](Band& band) {
-        band.z1L = band.z2L = band.z1R = band.z2R = 0.0;
-        band.b0 = 1.0;
-        band.b1 = band.b2 = band.a1 = band.a2 = 0.0;
-        band.initialized = false;
-    });
-}
-
-void ThreeBandEq::updateBand(Band& band, BandType type, float minHz, float maxHz,
-                             float targetHz, float targetDb) noexcept {
-    const float clampedHz = std::clamp(std::isfinite(targetHz) ? targetHz : minHz,
-                                       minHz, std::min(maxHz, static_cast<float>(sampleRate_ * 0.45)));
-    const float targetLogFreq = std::log(clampedHz);
-    const float clampedDb = std::clamp(std::isfinite(targetDb) ? targetDb : 0.0f, -12.0f, 12.0f);
-    if (!band.initialized) {
-        band.smoothedLogFreq = targetLogFreq;
-        band.smoothedDb = clampedDb;
-        band.initialized = true;
-    }
-    band.smoothedLogFreq += glideCoeff_ * (targetLogFreq - band.smoothedLogFreq);
-    band.smoothedDb += glideCoeff_ * (clampedDb - band.smoothedDb);
-
-    if (std::abs(band.smoothedDb) < 0.005f) {
-        band.b0 = 1.0;
-        band.b1 = band.b2 = band.a1 = band.a2 = 0.0;
-        return;
-    }
-
-    const double freq = static_cast<double>(std::exp(band.smoothedLogFreq));
-    const double omega = 2.0 * std::numbers::pi * std::clamp(freq / sampleRate_, 1.0e-5, 0.45);
-    const double sn = std::sin(omega);
-    const double cs = std::cos(omega);
-    const double amp = std::pow(10.0, static_cast<double>(band.smoothedDb) / 40.0);
-
-    if (type == BandType::peak) {
-        const double alpha = sn / (2.0 * 0.9);
-        const double a0 = 1.0 + alpha / amp;
-        band.b0 = (1.0 + alpha * amp) / a0;
-        band.b1 = (-2.0 * cs) / a0;
-        band.b2 = (1.0 - alpha * amp) / a0;
-        band.a1 = (-2.0 * cs) / a0;
-        band.a2 = (1.0 - alpha / amp) / a0;
-        return;
-    }
-
-    const double alpha = sn * 0.5 * std::sqrt(2.0);
-    const double twoRootAmpAlpha = 2.0 * std::sqrt(amp) * alpha;
-    if (type == BandType::lowShelf) {
-        const double a0 = (amp + 1.0) + (amp - 1.0) * cs + twoRootAmpAlpha;
-        band.b0 = (amp * ((amp + 1.0) - (amp - 1.0) * cs + twoRootAmpAlpha)) / a0;
-        band.b1 = (2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cs)) / a0;
-        band.b2 = (amp * ((amp + 1.0) - (amp - 1.0) * cs - twoRootAmpAlpha)) / a0;
-        band.a1 = (-2.0 * ((amp - 1.0) + (amp + 1.0) * cs)) / a0;
-        band.a2 = ((amp + 1.0) + (amp - 1.0) * cs - twoRootAmpAlpha) / a0;
-        return;
-    }
-
-    const double a0 = (amp + 1.0) - (amp - 1.0) * cs + twoRootAmpAlpha;
-    band.b0 = (amp * ((amp + 1.0) + (amp - 1.0) * cs + twoRootAmpAlpha)) / a0;
-    band.b1 = (-2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cs)) / a0;
-    band.b2 = (amp * ((amp + 1.0) + (amp - 1.0) * cs - twoRootAmpAlpha)) / a0;
-    band.a1 = (2.0 * ((amp - 1.0) - (amp + 1.0) * cs)) / a0;
-    band.a2 = ((amp + 1.0) - (amp - 1.0) * cs - twoRootAmpAlpha) / a0;
-}
-
-void ThreeBandEq::filterBand(Band& band, float& left, float& right) noexcept {
-    const double xL = static_cast<double>(left);
-    const double yL = band.b0 * xL + band.z1L;
-    band.z1L = band.b1 * xL - band.a1 * yL + band.z2L;
-    band.z2L = band.b2 * xL - band.a2 * yL;
-    left = std::isfinite(yL) ? static_cast<float>(yL) : 0.0f;
-
-    const double xR = static_cast<double>(right);
-    const double yR = band.b0 * xR + band.z1R;
-    band.z1R = band.b1 * xR - band.a1 * yR + band.z2R;
-    band.z2R = band.b2 * xR - band.a2 * yR;
-    right = std::isfinite(yR) ? static_cast<float>(yR) : 0.0f;
+    std::ranges::for_each(bands_, [](Band& band) { band = Band{ .type = band.type }; });
 }
 
 void ThreeBandEq::process(float& left, float& right, const ThreeBandEqSettings& settings) noexcept {
-    updateBand(bands_[0], BandType::lowShelf, 25.0f, 400.0f, settings.lowFreqHz, settings.lowGainDb);
-    updateBand(bands_[1], BandType::peak, 200.0f, 6000.0f, settings.midFreqHz, settings.midGainDb);
-    updateBand(bands_[2], BandType::highShelf, 2000.0f, 18000.0f, settings.highFreqHz, settings.highGainDb);
-    filterBand(bands_[0], left, right);
-    filterBand(bands_[1], left, right);
-    filterBand(bands_[2], left, right);
+    const std::array<std::pair<float, float>, 3> targets{
+        { { settings.lowHz, settings.lowDb }, { settings.midHz, settings.midDb }, { settings.highHz, settings.highDb } }
+    };
+    std::array<double, 2> signal{ static_cast<double>(left), static_cast<double>(right) };
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, bands_.size()), [&](size_t index) {
+        auto& band = bands_[index];
+        const float targetLogHz = std::log(std::clamp(targets[index].first, 20.0f, static_cast<float>(0.45 * sampleRate_)));
+        const float targetDb = targets[index].second;
+        const float glide = band.isPrimed ? glide_ : 1.0f;
+        const bool isMoving = !band.isPrimed || std::abs(targetLogHz - band.logHz) > 1.0e-5f || std::abs(targetDb - band.db) > 1.0e-4f;
+        band.isPrimed = true;
+        band.logHz += glide * (targetLogHz - band.logHz);
+        band.db += glide * (targetDb - band.db);
+        if (std::abs(band.db) < kFlatDb) {
+            band.state = {};
+            return;
+        }
+        if (isMoving) {
+            const double angle = dsp::kTwoPi * std::exp(static_cast<double>(band.logHz)) / sampleRate_;
+            const double cosine = std::cos(angle);
+            const double amplitude = std::pow(10.0, static_cast<double>(band.db) / 40.0);
+            const double bellWidth = std::sin(angle) / (2.0 * 0.9);
+            const double slope = std::sqrt(2.0 * amplitude) * std::sin(angle);
+            // A negative tilt turns the low-shelf formula into the high shelf.
+            const double tilt = band.type == BandType::lowShelf ? amplitude - 1.0 : 1.0 - amplitude;
+            const double sum = amplitude + 1.0;
+            std::array<double, 6> raw{ amplitude * (sum - tilt * cosine + slope), 2.0 * amplitude * (tilt - sum * cosine),
+                                       amplitude * (sum - tilt * cosine - slope), sum + tilt * cosine + slope,
+                                       -2.0 * (tilt + sum * cosine), sum + tilt * cosine - slope };
+            if (band.type == BandType::bell) {
+                raw = { 1.0 + bellWidth * amplitude, -2.0 * cosine, 1.0 - bellWidth * amplitude,
+                        1.0 + bellWidth / amplitude, -2.0 * cosine, 1.0 - bellWidth / amplitude };
+            }
+            band.weights = { raw[0] / raw[3], raw[1] / raw[3], raw[2] / raw[3], raw[4] / raw[3], raw[5] / raw[3] };
+        }
+        std::ranges::transform(signal, band.state, signal.begin(), [&](double input, std::array<double, 2>& state) {
+            const double output = band.weights[0] * input + state[0];
+            state[0] = band.weights[1] * input - band.weights[3] * output + state[1];
+            state[1] = band.weights[2] * input - band.weights[4] * output;
+            return output;
+        });
+    });
+    left = static_cast<float>(signal[0]);
+    right = static_cast<float>(signal[1]);
 }
 
-void BrickwallLimiter::prepare(double sampleRate) {
-    sampleRate_ = std::clamp(sampleRate, 8000.0, 384000.0);
+void PeakLimiter::prepare(double sampleRate) noexcept {
+    fastRelease_ = dsp::onePole(12.0, sampleRate);
+    slowAttack_ = dsp::onePole(25.0, sampleRate);
+    slowRelease_ = dsp::onePole(140.0, sampleRate);
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, kPhases), [&](size_t phase) {
+        auto& taps = interpolation_[phase];
+        const double centre = static_cast<double>(kDetectorDelay) + static_cast<double>(phase) / static_cast<double>(kPhases);
+        std::ranges::transform(std::views::iota(size_t{ 0 }, kTaps), taps.begin(), [&](size_t tap) {
+            const double offset = centre - static_cast<double>(tap);
+            // At its centre the sinc formula would divide by 0.
+            const double angle = std::numbers::pi * (std::abs(offset) < 1.0e-9 ? 1.0e-9 : offset);
+            const double window = std::cos(std::numbers::pi * offset / static_cast<double>(kTaps + 1));
+            return static_cast<float>(std::sin(angle) / angle * window * window);
+        });
+        const float sum = std::accumulate(taps.begin(), taps.end(), 0.0f);
+        std::ranges::for_each(taps, [sum](float& tap) { tap /= sum; });
+    });
     reset();
 }
 
-void BrickwallLimiter::reset() noexcept {
-    gain_ = 1.0f;
+void PeakLimiter::reset() noexcept {
+    std::ranges::for_each(history_, [](auto& channel) { channel.fill(0.0f); });
+    requiredGain_.fill(1.0f);
+    easedGain_.fill(1.0f);
+    easedSum_ = static_cast<double>(kWindow);
+    historyIndex_ = 0;
+    windowIndex_ = 0;
+    fastGain_ = 1.0f;
+    slowGain_ = 1.0f;
 }
 
-void BrickwallLimiter::process(float& left, float& right, const LimiterSettings& settings) noexcept {
-    left = finiteOr(left);
-    right = finiteOr(right);
-    if (!settings.enabled)
-        return;
-
-    const float ceiling = dbToLin(std::clamp(finiteOr(settings.ceilingDb, -0.3f), -12.0f, 0.0f));
-    const float peak = std::max(std::abs(left), std::abs(right));
-    const float target = peak > ceiling && peak > 1.0e-8f ? ceiling / peak : 1.0f;
-    if (target < gain_)
-        gain_ = target;
-    if (target >= gain_)
-        gain_ = target + coefficient(std::clamp(finiteOr(settings.releaseMs, 20.0f), 5.0f, 100.0f), sampleRate_) * (gain_ - target);
-
-    left *= gain_;
-    right *= gain_;
-    const float softStart = ceiling * 0.96f;
-    auto soften = [softStart, ceiling](float sample) {
-        const float magnitude = std::abs(sample);
-        if (magnitude <= softStart)
-            return sample;
-        const float range = std::max(ceiling - softStart, 1.0e-6f);
-        const float bent = softStart + range * std::tanh((magnitude - softStart) / range);
-        return std::copysign(std::min(bent, ceiling), sample);
+void PeakLimiter::process(std::span<float> left, std::span<float> right, float ceiling, bool hasLookahead) noexcept {
+    const size_t historySize = history_[0].size();
+    // A short peak releases fast. Long limiting releases slowly, so that it does not pump.
+    const auto release = [this](float required) {
+        const bool isRising = required > slowGain_;
+        slowGain_ += (isRising ? slowRelease_ : slowAttack_) * (required - slowGain_);
+        fastGain_ = std::min(required, fastGain_ + fastRelease_ * (required - fastGain_));
+        return std::min(fastGain_, slowGain_);
     };
-    left = soften(left);
-    right = soften(right);
-    if (!std::isfinite(left) || !std::isfinite(right)) {
-        reset();
-        left = right = 0.0f;
-    }
+    const auto peakAtPhase = [this, historySize](size_t phaseAndChannel) {
+        const auto& taps = interpolation_[phaseAndChannel / 2];
+        const auto& samples = history_[phaseAndChannel % 2];
+        const auto indices = std::views::iota(size_t{ 0 }, kTaps);
+        return std::abs(std::accumulate(indices.begin(), indices.end(), 0.0f, [&](float sum, size_t tap) {
+            return sum + taps[tap] * samples[(historyIndex_ + historySize - tap) % historySize];
+        }));
+    };
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, left.size()), [&](size_t index) {
+        const std::array<float, 2> input{ dsp::finiteOr(left[index]), dsp::finiteOr(right[index]) };
+        history_[0][historyIndex_] = input[0];
+        history_[1][historyIndex_] = input[1];
+        if (!hasLookahead) {
+            historyIndex_ = (historyIndex_ + 1) % historySize;
+            const float peak = std::max(std::abs(input[0]), std::abs(input[1]));
+            const float gain = release(peak > ceiling ? ceiling / peak : 1.0f);
+            left[index] = std::clamp(input[0] * gain, -ceiling, ceiling);
+            right[index] = std::clamp(input[1] * gain, -ceiling, ceiling);
+            return;
+        }
+
+        const float peak = std::ranges::max(std::views::iota(size_t{ 0 }, kPhases * 2) | std::views::transform(peakAtPhase));
+
+        // The averaging window is as long as the hold window, so the gain is fully down when the peak leaves the delay.
+        requiredGain_[windowIndex_] = peak > ceiling ? ceiling / peak : 1.0f;
+        const float eased = release(std::ranges::min(requiredGain_));
+        easedSum_ += static_cast<double>(eased) - static_cast<double>(std::exchange(easedGain_[windowIndex_], eased));
+        windowIndex_ = (windowIndex_ + 1) % kWindow;
+        const auto gain = static_cast<float>(easedSum_ / static_cast<double>(kWindow));
+
+        historyIndex_ = (historyIndex_ + 1) % historySize;
+        left[index] = std::clamp(history_[0][historyIndex_] * gain, -ceiling, ceiling);
+        right[index] = std::clamp(history_[1][historyIndex_] * gain, -ceiling, ceiling);
+    });
 }
 
-bool shouldTriggerReverse(ReverseSyncMode mode, bool manualCue, double ppqPosition, double beatsPerBar) noexcept {
-    if (mode == ReverseSyncMode::Off)
-        return manualCue;
-    if (mode == ReverseSyncMode::Beat4Auto) {
-        if (!std::isfinite(ppqPosition))
-            return false;
-        const double barBeats = std::clamp(std::isfinite(beatsPerBar) ? beatsPerBar : 4.0, 1.0, 32.0);
-        const double beatInBar = std::fmod(std::fmod(ppqPosition, barBeats) + barBeats, barBeats);
-        return beatInBar >= barBeats - 1.0 - 0.05;
-    }
-    return true;
+void EffectsRack::prepare(double sampleRate) {
+    sampleRate_ = sampleRate;
+    width_.prepare(sampleRate);
+    compressor_.prepare(sampleRate);
+    echo_.prepare(sampleRate);
+    reverb_.prepare(sampleRate);
+    eq_.prepare(sampleRate);
+    glides_.fill(dsp::Glide(sampleRate, 5.0));
+    reset();
 }
 
-double reverseTargetPpq(ReverseSyncMode mode, double ppqPosition, double beatsPerBar) noexcept {
-    ppqPosition = std::isfinite(ppqPosition) ? ppqPosition : 0.0;
-    const double barBeats = std::clamp(std::isfinite(beatsPerBar) ? beatsPerBar : 4.0, 1.0, 32.0);
-    switch (mode) {
-        case ReverseSyncMode::Beat4Auto:
-            return (std::floor(ppqPosition / barBeats) + 1.0) * barBeats;
-        case ReverseSyncMode::BeatEnd:
-            return std::floor(ppqPosition) + 1.0;
-        case ReverseSyncMode::HalfBeat:
-            return (std::floor(ppqPosition * 2.0) + 1.0) / 2.0;
-        case ReverseSyncMode::QuarterBeat:
-            return (std::floor(ppqPosition * 4.0) + 1.0) / 4.0;
-        case ReverseSyncMode::Off:
-        default:
-            return ppqPosition + 1.0;
-    }
+void EffectsRack::reset() noexcept {
+    drives_ = {};
+    width_.reset();
+    compressor_.reset();
+    echo_.reset();
+    reverb_.reset();
+    eq_.reset();
+    brightnessFilters_ = {};
+    isPrimed_ = false;
 }
 
-int computeSyncedReverseSamples(ReverseSyncMode mode, double ppqPosition, double bpm,
-                                double beatsPerBar, double sampleRate) noexcept {
-    const double sr = std::clamp(std::isfinite(sampleRate) ? sampleRate : 48000.0, 8000.0, 384000.0);
-    if (mode == ReverseSyncMode::Off || !std::isfinite(bpm) || bpm <= 0.0)
-        return static_cast<int>(sr * 0.45);
-    const double targetPpq = reverseTargetPpq(mode, ppqPosition, beatsPerBar);
-    const double beatsUntilTarget = std::clamp(targetPpq - ppqPosition, 0.01, 64.0);
-    const double secondsUntilTarget = beatsUntilTarget * (60.0 / std::clamp(bpm, 20.0, 400.0));
-    return std::max(32, static_cast<int>(secondsUntilTarget * sr));
+void EffectsRack::process(const StemPointers& stems, std::span<float> left, std::span<float> right, const EffectSettings& settings,
+                          const RackControls& controls) noexcept {
+    const DriveVoicing drive(settings.drive, sampleRate_);
+    auto reverb = settings.reverb;
+    const std::array<float, numControls> targets{ settings.drive.mix, settings.stereoWidth, settings.echoMix,
+                                                  settings.reverb.mix, controls.gain, controls.brightnessHz };
+    const auto indices = std::views::iota(size_t{ 0 }, targets.size());
+    if (!isPrimed_) std::ranges::for_each(indices, [&](size_t control) { glides_[control].snap(targets[control]); });
+    isPrimed_ = true;
+
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, left.size()), [&](size_t index) {
+        std::array<float, numControls> values{};
+        std::ranges::transform(glides_, targets, values.begin(), [](dsp::Glide& glide, float target) { return glide.next(target); });
+        float& outLeft = left[index];
+        float& outRight = right[index];
+        outLeft = drives_[0].process(stems[0][index] + stems[4][index], drive, values[driveMix])
+            + drives_[2].process(stems[2][index], drive, values[driveMix]);
+        outRight = drives_[1].process(stems[1][index] + stems[5][index], drive, values[driveMix])
+            + drives_[3].process(stems[3][index], drive, values[driveMix]);
+        width_.process(outLeft, outRight, values[width]);
+        compressor_.process(outLeft, outRight, settings.compressor);
+        echo_.process(outLeft, outRight, controls.bpm, values[echoMix]);
+        reverb.mix = values[reverbMix];
+        reverb_.process(outLeft, outRight, reverb);
+        eq_.process(outLeft, outRight, settings.eq);
+        if (values[brightness] < kLowPassOffHz) {
+            const auto coefficients = dsp::svfCoeffs(dsp::FilterShape::lowPass, static_cast<double>(values[brightness]), 0.707, sampleRate_);
+            brightnessFilters_[0].c = coefficients;
+            brightnessFilters_[1].c = coefficients;
+            outLeft = brightnessFilters_[0].process(outLeft);
+            outRight = brightnessFilters_[1].process(outRight);
+        }
+        outLeft *= values[gain];
+        outRight *= values[gain];
+    });
 }
 
 } // namespace opensmacker::core
