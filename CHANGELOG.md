@@ -1,5 +1,36 @@
 # Changelog
 
+## v3.0.0
+
+A complete rewrite. The synth, the effects, the editor, the presets, and the tests are new. Every feature that openSmacker shares with openKicker now has the controls, ranges, and defaults of openKicker.
+
+New:
+
+- `Root` sets the note that `Audition` and rolls play, and each preset has its own. Version 2 played every preset at A4.
+- The pitch dive has a curve and a second, faster snap. The body and the wires have separate decay curves. The transient has tone, length, and punch.
+- `Hold MIDI notes` plays up to 8 notes with its own envelope, and `Mono` lets each hit stop the one before it.
+- Drum pads next to a waveform that shows the hit with every effect.
+- A reverse swell is the hit itself played backwards. It lands on the beat, and a tempo change moves it.
+- `Host sync`, `Tempo`, and `Time signature` keep rolls, echo, and reverse in time without a host clock.
+- A right click on any control or button assigns a MIDI CC. CC 20 reverses the next hits.
+- The limiter looks 64 samples ahead and comes last, so no peak passes `Ceiling`. The plugin now reports 64 samples of latency, or none with the zero-latency mode in `Setup`.
+- All 56 presets are rebuilt under their old names.
+
+Fixed:
+
+- A new hit no longer cuts the reverb of the one before it.
+- The first flam stroke no longer comes one gap late.
+- The output gain no longer lifts peaks above the limiter ceiling.
+
+Removed:
+
+- `Roll note`, which did not change the pitch of the roll. Use `Root`.
+- The host parameter `MIDI pitch`, which had no effect. Set `Tracking` to 0% for a fixed pitch.
+- The three layer CC dials and their Learn buttons. Their CC numbers move to the layer levels as normal MIDI CC assignments.
+- `Limiter release`.
+
+Projects, A/B slots, and user presets from version 2 load with their controls, locks, MIDI CC assignments, and frozen hits. The synth is new, so they do not sound identical. Automation of a control whose range changed does not carry over: pitch dive, decays, transient tone, envelope times, reverb gate, output, and ceiling.
+
 ## v2.9.0
 
 - Upgrades with shared commercial suite library, MIDI/panic fixes, and CLAP plugin format.
