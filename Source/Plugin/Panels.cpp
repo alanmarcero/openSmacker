@@ -19,7 +19,7 @@ constexpr int kCardGap = 8;
 constexpr int kControlGap = 4;
 constexpr bool kAdvanced = true;
 
-enum class Header { top, side, small };
+enum class Header { top, side, compact };
 // The room around the controls, in the order of Header.
 const std::array<juce::BorderSize<int>, 3> kInsets{ { { 43, 0, 4, 0 }, { 8, 136, 8, 0 }, { 22, 0, 2, 0 } } };
 
@@ -61,12 +61,12 @@ public:
         std::vector<Cell*> line;
         std::ranges::for_each(rows_, [&line](const auto& row) { std::ranges::copy(row, std::back_inserter(line)); });
         lines_ = { line };
-        if (isAdvanced || spec_.header == Header::small) lines_ = rows_;
+        if (isAdvanced || spec_.header == Header::compact) lines_ = rows_;
         resized();
     }
 
     [[nodiscard]] Width width() const override {
-        if (spec_.header == Header::small) return { 192, 0.0f };
+        if (spec_.header == Header::compact) return { 192, 0.0f };
         const auto addShare = [](float sum, const Cell* cell) { return sum + static_cast<float>(cell->isVisible()) * cell->width().share; };
         const float share = std::accumulate(lines_.begin(), lines_.end(), 0.0f, [&addShare](float widest, const auto& line) {
             return std::max(widest, std::accumulate(line.begin(), line.end(), 0.0f, addShare));
@@ -78,7 +78,7 @@ public:
         g.setColour(theme::kSteel);
         g.fillRoundedRectangle(getLocalBounds().toFloat(), theme::kCardCorner);
         g.setColour(theme::kText);
-        if (spec_.header == Header::small) {
+        if (spec_.header == Header::compact) {
             g.setFont(juce::FontOptions(kLabelFont, juce::Font::bold));
             g.drawText(spec_.title, 10, 4, getWidth() - 20, 18, juce::Justification::centredLeft);
             return;
@@ -189,7 +189,7 @@ std::unique_ptr<Page> makeHitPage(OpenSmackerProcessor& processor) {
         card({ "MIDI playback", theme::kCyan, {
             { { params::kAmpEnabled, "Hold MIDI notes", "Let a note ring until its key goes up, with the MIDI envelope.", { kNotFrozen } } },
             { { params::kMonoMode, "Mono", "Let each hit stop the one before it." },
-              { params::kFreeze, "Freeze", "Keep this hit as it is and play it on every key." } } }, Header::small }));
+              { params::kFreeze, "Freeze", "Keep this hit as it is and play it on every key." } } }, Header::compact }));
 
     page->addRow(0,
         card({ "Pitch dive", theme::kCyan, {
