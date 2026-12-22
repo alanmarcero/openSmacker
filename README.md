@@ -1,6 +1,6 @@
 # openSmacker
 
-A tunable percussion synthesizer plugin for dance snares, toms, FM bells, and rim shots, combining modal shell synthesis, nonlinear snare wires, and four-mode transient shaping.
+A tunable percussion synthesizer plugin for snares, toms, bells, and rim shots. Each hit layers a struck drum body, wires, and a transient. The pitch, tail, drive, reverb, reverse, output, and MIDI controls work the same way as in openKicker.
 
 [Download latest release](https://github.com/alanmarcero/openSmacker-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
@@ -8,39 +8,76 @@ A tunable percussion synthesizer plugin for dance snares, toms, FM bells, and ri
 
 ## Features
 
-openSmacker synthesizes four percussion voice types (`Snare`, `Tom`, `Bell`, `Rim`) across four editor views (`Hit`, `Layers`, `Effects`, and `MIDI`) with an `Advanced controls` toggle for extended filter, flam, and effects parameters.
+The editor has three pages. `Hit` shapes the sound, `Perform` holds flams, rolls, velocity, and MIDI, and `Effects` holds reverse, drive, compressor, echo, and reverb. `Advanced controls` adds the less common controls to every page.
 
-The synthesis engine combines three dry layers and pre-strike articulation:
-- Body uses a 3-mode struck 2-pole shell modal bank (Snare, Tom, Rim) or 4x oversampled FM synthesis (Bell), shaped through a ZDF TPT state-variable shell bandpass filter, ADAA tanh saturation, a two-stage pitch sweep (-24.0 to +36.0 st), and 12 dB/oct ZDF SVF high-pass and low-pass filters.
-- Wires offer four textures (`Snare wires` driven by an 8-comb bank coupled nonlinearly to bottom-head motion, `White sizzle`, `Velvet air`, and `Metallic ring`) with wire tension, attack/hold/decay/curve envelope, high-pass and low-pass filters, and stereo width.
-- Transient strike selects `Stick`, `Mallet`, `Rimshot` (oversampled three-mode wood and hoop excitation), or `Laser`, paired with 1 to 5 pre-strike flam hits with spacing, decay, timing humanization, and stereo spread.
-
-Amplitude playback supports `One-shot` hits or `Hold notes` (`MIDI gate`) ADSR mode sustaining until a matching MIDI note-off (release up to 20 s). The `Hit` view shows a live waveform preview of the dry one-shot and a beat-synced drumhead graphic.
-
-The `Effects` view runs 4x oversampled ADAA pre-sum `Saturation` (`Tape`, `Tube`, `Hard clip`, `Wavefold`), a parallel stereo `Compressor`, an 8-line Householder FDN `Gated reverb` (decay 50 to 2500 ms, gate 0 to 600 ms), `Echo mix`, a host-synced `Reverse sync` swell (`Off`, `Beat end (sync)`, `Beat 4 auto`, `1/2 beat`, `1/4 beat`), and `Freeze hit` (which renders and embeds the hit in session state). The `Output` strip on `Hit` provides a note-snapped 3-band EQ (`E1`-`E3`, `B4`-`B6`, `A#7`-`A#9`, +/-12 dB), stereo width, output gain, a brickwall limiter, and a peak meter.
-
-The `MIDI` view configures `Fixed (root)` or `Note tracking` pitch mode, separate velocity and aftertouch depth per layer (body, wires, strike), assignable per-layer CCs (defaults CC 20, 21, 22 with MIDI Learn), and host-synced rolls (`1/8`, `1/16`, `1/32`) with probability, velocity, accent velocity, accent interval (1 to 16), and a learnable roll note (default `A4`, note 69). Standard CC 7 (output), CC 74 (filter), CC 120/123 (all sound/notes off), and CC 121 (reset) are supported alongside right-click `Lock Param` and right-click MIDI CC (0-127) mapping.
-
-Audio routing exposes the main stereo `Output` plus three optional dry auxiliary stereo buses (`Body`, `Wires`, `Transient`) with 0 samples of reported latency. The plugin ships with 56 factory presets across 6 dance styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic), searchable user presets with favorites in `Documents/Alan Marcero/openSmacker/Presets`, Undo/Redo (`Cmd/Ctrl+Z`, `Shift+Cmd/Ctrl+Z`), A/B compare, `Drag WAV` export, and 70% to 200% aspect-locked window scaling.
+- Four drums (`Snare`, `Tom`, `Bell`, `Rim`) on pads next to a waveform of the hit as it plays, with every effect included.
+- A pitch dive of up to 6 octaves, and a second, faster snap of up to 5 octaves for a harder attack. `Root` sets the note that `Audition` and rolls play, and `Tracking` sets how far the pitch follows the keys.
+- Four wire sources (`Snare Wires`, `White Sizzle`, `Velvet Air`, `Metallic Ring`) and four transients (`Stick`, `Mallet`, `Rimshot`, `Laser`), each with its own level and filters.
+- Separate decay times and curves for the body and the wires, from 15 ms to 4 s until silence.
+- `Hold MIDI notes` turns the drum into an instrument with an ADSR envelope and up to 8 notes. `Mono` lets each hit stop the one before it.
+- `Freeze` renders the hit into the project and plays the recording on every key. Levels, filters, and effects stay live.
+- Flams of 1 to 5 strokes, and host-synced rolls with accents and probability.
+- Reverse swells that land on the beat, 4x oversampled drive, a parallel compressor, a tempo echo, and a reverb with a gate that reopens on every hit.
+- A 3-band EQ with frequencies that snap to notes, and a lookahead limiter that holds every peak below `Ceiling`.
+- 56 factory presets in six styles: 16 Uplifting, and 8 each in Rolling, Progressive, Psy, Tech, and Classic.
+- Searchable user presets with favorites in `Documents/Alan Marcero/openSmacker/Presets`, a patch library, undo and redo, A/B compare, and drag and drop of the hit as a 24-bit WAV.
 
 ## Controls
 
-| View | Controls | Range / options |
+Controls in italics appear with `Advanced controls`. Double-click a value to type it, or a dial to reset it. Hold Shift while you drag for finer steps.
+
+| Page | Card | Controls |
 | --- | --- | --- |
-| Hit | Voice, Body decay, Pitch sweep, Body level, Key tracking, Strike type/level/frequency, MIDI gate ADSR, Output strip | 4 voices, Body decay 15-1200 ms, Pitch sweep -24 to +36 st, 4 strike types, Release 0-20 s, 3-band note EQ (+/-12 dB), Limiter ceiling -12 to 0 dB, Output -36 to +12 dB |
-| Layers | Flam hits (1-5, spacing, decay, humanize, spread, level), Wire texture/tension/decay/filters/width, Advanced: Shell Q, Pitch decay, Body/Strike HPF & LPF | 4 wire textures, Wire decay 15-1200 ms, Shell Q 0.5-15.0, Pitch decay 3-150 ms, Flam spacing 2-45 ms |
-| Effects | Saturation (type, drive, tone, mix), Compressor (threshold, ratio, attack, release, makeup, mix), Room reverb (size, decay, damping, gate, mix), Echo mix, Reverse sync/mix, Freeze hit | 4 saturation curves, Comp -40 to 0 dB (1:1-20:1), Reverb decay 50-2500 ms, Gate 0-600 ms, 5 reverse modes |
-| MIDI | Pitch mode, Per-layer velocity/aftertouch/CC (Body, Wires, Strike), Host roll (on/off, rate, probability, velocity, accent, accent every, roll note) | `Fixed (root)` / `Note tracking`, CCs 20/21/22 default + Learn, Roll `1/8` / `1/16` / `1/32` |
+| Hit | MIDI playback | Hold MIDI notes, Mono, Freeze |
+| Hit | Pitch dive | Root (C1 to C7), Tracking, Dive range (0 to 6 octaves), Dive time (5 to 400 ms), *Dive curve*, *Snap range* (0 to 5 octaves), *Snap time* (0.2 to 12 ms) |
+| Hit | Body | Level, Ring, *High pass*, *Low pass* |
+| Hit | Wires | Source, Level, Tension, Width (0 to 200%), *Attack* (0 to 20 ms), *Hold* (0 to 30 ms), *High pass*, *Low pass* |
+| Hit | Transient | Source, Level, Tone (500 Hz to 14 kHz), Length (0.5 to 40 ms), Punch, *High pass*, *Low pass* |
+| Hit | Tail | Body decay, Body curve, Wire decay, Wire curve |
+| Hit | MIDI envelope | Attack, Decay, Sustain, Release (up to 20 s) |
+| Hit | Output | Low EQ (A0 to A2), Mid EQ (A3 to A5), High EQ (A6 to A8), each +/-12 dB, Width, Output (-24 to +12 dB), Ceiling (-18 to 0 dB), Limiter, peak meter |
+| Perform | Flam | Strokes (1 to 5), Spacing (2 to 45 ms), Level, *Decay*, *Humanize*, *Width* |
+| Perform | Roll | Roll, Rate (`1/8`, `1/16`, `1/32`), Velocity, Accent, *Accent every* (1 to 16), *Probability* |
+| Perform | Velocity, Pressure | One amount each for the body, the wires, and the transient |
+| Perform | Clock | Host sync, Tempo (40 to 240 BPM), Time signature |
+| Perform | MIDI | Volume, Expression, Brightness |
+| Effects | Reverse | Reverse MIDI, Sync mode (`Off`, `Beat End (Sync)`, `Beat 4 Auto`, `1/2 Beat`, `1/4 Beat`), Mix |
+| Effects | Drive | Type (`Tape`, `Tube`, `Hard Clip`, `Wavefold`), Drive, Mix, *Tone* |
+| Effects | Compressor | Threshold, Ratio, Mix, *Attack*, *Release*, *Makeup* |
+| Effects | Echo, Reverb | Echo mix, Reverb size, Decay (50 ms to 2.5 s), Mix, *Damp*, *Gate* (0 to 1.4 s) |
+
+Right-click any control, or hold Alt and click it, to lock it, assign a MIDI CC, pick a value, or reset it. A locked control keeps its value when you load another preset. Buttons take a MIDI CC the same way.
+
+These controllers work without an assignment:
+
+| CC | Function |
+| --- | --- |
+| 7, 11, 74 | Volume, expression, brightness |
+| 20 | Reverse the next hits |
+| 64 | Sustain pedal |
+| 120, 121, 123 | All sound off, reset controllers, all notes off |
+
+A MIDI Program Change loads the factory preset with that number.
+
+## Outputs and latency
+
+The main stereo output comes with three optional stereo outputs for the body, the wires, and the transient. They follow the level and the filters of their layer and skip the effects.
+
+The limiter looks 64 samples ahead, and the plugin reports that latency to the host. The zero-latency mode in `Setup` turns the lookahead off.
+
+## Projects from version 2
+
+Version 3 has a new synth. Projects, A/B slots, and user presets from version 2 load with their controls converted, their MIDI CC assignments, and their frozen hits. They do not sound identical, so keep version 2 for a mix that must not change.
 
 ## Formats and platforms
 
-`CMakeLists.txt` configures the plugin for `VST3`, `AU`, `LV2`, and `Standalone` targets (with `AU` built on macOS).
+`CMakeLists.txt` configures `VST3`, `AU` (macOS), `LV2`, `CLAP`, and `Standalone` targets.
 
 All plugins in this collection are in beta. Prebuilt GitHub releases currently ship Windows x64 binaries (`openSmacker-Windows.zip`), while macOS and Linux release builds are not yet kept up to date.
 
 ## Build from source
 
-Requires CMake 3.22 or newer and a C++20 compiler. CMake fetches JUCE 8.0.9 and Catch2 v3.9.1 via `FetchContent`.
+Requires CMake 3.22 or newer and a C++20 compiler. CMake fetches JUCE 8.0.9, Catch2 v3.9.1, and the CLAP wrapper via `FetchContent`.
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release
