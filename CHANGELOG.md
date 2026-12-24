@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.0.1
+
+- pluginval, auval and the VST3 test host no longer write the last-session file.
+- Standalone crash recovery reads the settings file the app writes.
+- The control menu calls the lock item "Lock Param", as the other suite plugins do. It said "Lock value".
+- A mono block longer than the host announced renders in parts, with each hit on its sample and no memory allocation on the audio thread.
+- Extended Settings hides the tuning file, Reset to 12-TET and CC profile buttons, which did nothing in openSmacker.
+- The Settings Guide lists the file types that drag and drop imports (.preset, .fxp, .zip), the Drag hit button, the four right-click items, and Esc as a close key. It named .syx and .mid files and WAV and MID buttons that openSmacker does not have.
+- Extended Settings hides the controls that openSmacker does not use, and the Post-FX tab.
+
 ## v3.0.0
 
 A complete rewrite. The synth, the effects, the editor, the presets, and the tests are new. Every feature that openSmacker shares with openKicker now has the controls, ranges, and defaults of openKicker.
