@@ -1,5 +1,6 @@
 #include "ParameterRouting.h"
 #include "PluginRig.h"
+#include "suite/LastSessionState.h"
 #include "suite/ParameterUndo.h"
 #include "suite/PresetLibrary.h"
 
@@ -142,4 +143,11 @@ TEST_CASE("An edit on another thread adds no undo step", "[suite][undo]") {
     std::thread([&parameter] { editParameter(parameter, 0.25f); }).join();
     REQUIRE(hostValue(rig.state, params::kBodyLevel) == 0.25f);
     CHECK_FALSE(rig.history.canUndo());
+}
+
+TEST_CASE("Validators and test hosts leave the last session alone", "[suite][session]") {
+    CHECK(suite::LastSessionState::isPluginHelperProcessName("auvaltool"));
+    CHECK(suite::LastSessionState::isPluginHelperProcessName("pluginval"));
+    CHECK(suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost"));
+    CHECK_FALSE(suite::LastSessionState::isPluginHelperProcessName("live"));
 }
