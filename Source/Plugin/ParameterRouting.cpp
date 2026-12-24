@@ -207,7 +207,7 @@ juce::PopupMenu ParameterRouting::menu(const juce::String& id) const {
         values.addItem(kFirstValueItem + step, parameter.getText(normalised, 64), true, std::abs(current - normalised) < 1.0e-4f);
     });
     juce::PopupMenu menu;
-    menu.addItem(kLockItem, "Lock value", true, entry->isLocked.load());
+    menu.addItem(kLockItem, "Lock Param", true, entry->isLocked.load());
     menu.addSubMenu("MIDI CC", controllers);
     menu.addSubMenu("Value", values);
     menu.addItem(kResetItem, "Reset to default");

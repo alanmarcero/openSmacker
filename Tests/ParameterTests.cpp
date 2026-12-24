@@ -323,7 +323,7 @@ TEST_CASE("The menu of a control has a lock, the controllers, its values and a r
     RoutingRig rig;
     const auto items = itemsOf(rig.routing.menu(params::kVoiceMode), false);
     REQUIRE(items.size() == 4);
-    CHECK(items[0].text == "Lock value");
+    CHECK(items[0].text == "Lock Param");
     CHECK(items[1].text == "MIDI CC");
     CHECK(items[1].subMenu->getNumItems() == 129);
     CHECK(items[2].text == "Value");
@@ -365,15 +365,15 @@ TEST_CASE("Unassigned in the menu takes the controller away", "[routing][menu]")
     CHECK(rig.routing.assignment(params::kBodyLevel) == ParameterRouting::kUnassigned);
 }
 
-TEST_CASE("Lock value turns the lock on and off and changes the project", "[routing][menu]") {
+TEST_CASE("Lock Param turns the lock on and off and changes the project", "[routing][menu]") {
     RoutingRig rig;
     ProjectListener listener;
     rig.host.addListener(&listener);
-    const auto item = itemNamed(rig.routing.menu(params::kBodyLevel), "Lock value");
+    const auto item = itemNamed(rig.routing.menu(params::kBodyLevel), "Lock Param");
     CHECK_FALSE(item.isTicked);
     rig.routing.choose(params::kBodyLevel, item.itemID);
     CHECK(rig.routing.isLocked(params::kBodyLevel));
-    CHECK(itemNamed(rig.routing.menu(params::kBodyLevel), "Lock value").isTicked);
+    CHECK(itemNamed(rig.routing.menu(params::kBodyLevel), "Lock Param").isTicked);
     rig.routing.choose(params::kBodyLevel, item.itemID);
     rig.host.removeListener(&listener);
     CHECK_FALSE(rig.routing.isLocked(params::kBodyLevel));
