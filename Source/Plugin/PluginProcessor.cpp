@@ -64,6 +64,7 @@ OpenSmackerProcessor::~OpenSmackerProcessor() {
 void OpenSmackerProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     engine_.prepare(sampleRate);
     scratchRight_.resize(static_cast<size_t>(std::max(0, samplesPerBlock)));
+    partEvents_.reserve(MidiInput::kMaxEvents);
 }
 
 bool OpenSmackerProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -112,8 +113,9 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 
     const auto count = static_cast<size_t>(buffer.getNumSamples());
     const bool isMono = std::min(buffer.getNumChannels(), getMainBusNumOutputChannels()) < 2;
-    // Some hosts send longer blocks than they announced.
-    if (isMono && scratchRight_.size() < count) scratchRight_.resize(count);
+    // Some hosts send longer blocks than they announced. A mono block renders in parts that fit the scratch side.
+    if (isMono && scratchRight_.empty()) scratchRight_.resize(count);
+    const size_t part = isMono ? scratchRight_.size() : count;
     buffer.clear();
     auto* const* channels = buffer.getArrayOfWritePointers();
     auto* scratch = scratchRight_.data();
@@ -141,12 +143,31 @@ void OpenSmackerProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         if (processor.routing_.applyCc(controller, value) || isReset) settings = processor.engineSettings(rtSettings, hit);
     } };
     const auto events = midiInput_.translate(midi, block.settings, routing_);
-    engine_.process(engineSettings(block.settings, block.hit), transport, events,
-                    { .left = { left, count }, .right = { right, count }, .layers = layers }, hook);
-    if (isMono) {
-        std::transform(left, left + count, right, left, [](float a, float b) { return 0.5f * (a + b); });
-        right = left;
-    }
+    size_t start = 0;
+    do {
+        const size_t length = std::min(part, count - start);
+        auto partTransport = transport;
+        auto partLayers = layers;
+        std::span<const core::InputEvent> partEvents = events;
+        if (length < count) {
+            if (partTransport.ppq) *partTransport.ppq += static_cast<double>(start) * transport.bpm / (60.0 * getSampleRate());
+            std::ranges::for_each(partLayers, [start](float*& stem) { if (stem != nullptr) stem += start; });
+            partEvents_.clear();
+            std::ranges::for_each(events, [&](const core::InputEvent& event) {
+                const auto sample = static_cast<size_t>(std::visit([](const auto& input) { return input.sample; }, event));
+                // The last part also takes events past the end of the block, as one whole block would.
+                if (sample < start || (sample >= start + length && start + length < count)) return;
+                std::visit([start](auto& input) { input.sample -= static_cast<int>(start); }, partEvents_.emplace_back(event));
+            });
+            partEvents = partEvents_;
+        }
+        engine_.process(engineSettings(block.settings, block.hit), partTransport, partEvents,
+                        { .left = { left + start, length }, .right = { isMono ? scratch : right + start, length }, .layers = partLayers }, hook);
+        if (isMono)
+            std::transform(left + start, left + start + length, scratch, left + start, [](float a, float b) { return 0.5f * (a + b); });
+        start += length;
+    } while (start < count);
+    if (isMono) right = left;
 
     // Keep the highest peak until the editor takes it.
     const std::array<float*, 2> sides{ left, right };

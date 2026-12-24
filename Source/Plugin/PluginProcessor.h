@@ -145,6 +145,8 @@ private:
     opensmacker::core::SmackEngine engine_;
     MidiInput midiInput_;
     std::vector<float> scratchRight_;
+    // The events of one part of a long mono block.
+    std::vector<opensmacker::core::InputEvent> partEvents_;
     std::atomic<double> tailSeconds_{ 0.0 };
     // From the last block, for hits that the editor renders.
     std::atomic<double> bpm_;
