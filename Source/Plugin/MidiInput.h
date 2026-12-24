@@ -13,6 +13,8 @@
 // Turns host MIDI into engine events.
 class MidiInput {
 public:
+    static constexpr size_t kMaxEvents = 8192;
+
     MidiInput();
 
     // Both take effect at the start of the next block.
@@ -30,7 +32,6 @@ public:
     [[nodiscard]] float lastVelocity() const noexcept { return lastVelocity_.load(); }
 
 private:
-    static constexpr size_t kMaxEvents = 8192;
     static constexpr int kNone = -1;
 
     const int numPrograms_;

@@ -127,6 +127,37 @@ TEST_CASE("A host may send fewer channels and longer blocks than it announced", 
     CHECK(rig.play(0, { { noteOn(kRootKey) } }).getNumSamples() == 0);
 }
 
+TEST_CASE("A long mono block renders without allocating and keeps its hits on their sample", "[processor][buses][realtime]") {
+    // The rig prepares for 512 samples. The second hit lands in the tenth part of the long block.
+    ProcessorRig whole;
+    ProcessorRig parts;
+    const std::vector<TimedMessage> hits{ { noteOn(kRootKey), 0 }, { noteOn(kRootKey), 5000 } };
+    juce::AudioBuffer<float> audio(1, 8192);
+    juce::MidiBuffer midi;
+    std::ranges::for_each(hits, [&midi](const TimedMessage& timed) { midi.addEvent(timed.message, timed.sample); });
+    size_t count = 0;
+    allocationCount = &count;
+    whole.processor.processBlock(audio, midi);
+    allocationCount = nullptr;
+    CHECK(count == 0);
+
+    std::vector<float> reference;
+    std::ranges::for_each(std::views::iota(0, 16), [&](int block) {
+        std::vector<TimedMessage> inBlock;
+        std::ranges::for_each(hits, [&](const TimedMessage& timed) {
+            if (timed.sample / 512 == block) inBlock.push_back({ timed.message, timed.sample % 512 });
+        });
+        const auto part = parts.play(512, inBlock, 1);
+        reference.insert(reference.end(), part.getReadPointer(0), part.getReadPointer(0) + 512);
+    });
+    std::vector<float> difference(8192);
+    std::ranges::transform(std::views::iota(0, 8192), difference.begin(), [&](int index) {
+        return audio.getSample(0, index) - reference[static_cast<size_t>(index)];
+    });
+    CHECK(probe::peak(side(audio, 0).subspan(5000)) > 0.1f);
+    CHECK(probe::peak(difference) < 1.0e-5f);
+}
+
 TEST_CASE("A running host invents no notes", "[processor][midi]") {
     ProcessorRig rig;
     rig.startHost(0.0);
