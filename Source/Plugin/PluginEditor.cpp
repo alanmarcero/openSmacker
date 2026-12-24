@@ -282,9 +282,15 @@ void OpenSmackerEditor::toggleSettings() {
             refresh();
         };
         callbacks.onSaveDefaults = [this] { processor_.extendedSettings().saveDefaults("openSmacker"); };
+        // Hide the controls whose settings openSmacker does not read.
+        const suite::ExtendedSettingsCapabilities caps{ .showQuality = false, .showLimiterMode = false,
+            .showSafetyBuffer = false, .showTurboMidi = false, .showMulticore = false, .showOpenGl = false,
+            .showMpe = false, .showMacros = false, .showVoiceControls = false, .showVoiceSpread = false,
+            .showAuthenticDac = false, .showScrollWheel = false, .showTooltips = false, .showKeyboard = false,
+            .showPostFxTab = false };
         settings_ = std::make_unique<suite::ExtendedSettingsDialog>(processor_.extendedSettings(), nullptr, nullptr,
                                                                     suite::HardwareRomInfo{ .isHardwareEmulator = false },
-                                                                    std::move(callbacks), "openSmacker");
+                                                                    std::move(callbacks), "openSmacker", caps);
         settings_->setComponentID("extendedSettings");
         settings_->setTheme(barTheme());
         overlays_.addChildComponent(*settings_);
