@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.0.2
+
+- Added clean editor destructor listener, timer, and hidden-tab `LookAndFeel` teardown, truncated temporary WAV files before re-rendering drag hits, and widened `Auto-Audition` in the Patch Browser.
+- Fixed `Cb2`/`B#1` enharmonic octave-crossing EQ note entry, prioritized `Esc` modal dismissal before `Cmd+Z`, and guarded shortcuts during active text edits.
+- Direct value entry pre-fills and parses formatted dB and unit values (`0` sets `0.0 dB`), and resetting to default clears active MIDI CC overrides.
+
 ## v3.0.1
 
 - pluginval, auval and the VST3 test host no longer write the last-session file.
