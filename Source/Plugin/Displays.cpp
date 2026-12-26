@@ -164,7 +164,10 @@ public:
         if (std::exchange(shown_, shown) != shown) repaint();
     }
 
-    void mouseDown(const juce::MouseEvent&) override { readout_.removeColour(juce::Label::textColourId); }
+    void mouseDown(const juce::MouseEvent& event) override {
+        if (event.mods.isPopupMenu() || event.mods.isAltDown()) return;
+        readout_.removeColour(juce::Label::textColourId);
+    }
 
     void resized() override {
         auto area = getLocalBounds().reduced(4, 6);

@@ -20,6 +20,24 @@ constexpr int kDialMenuSteps = 21;
 constexpr const char* kActionTree = "MidiActions";
 constexpr const char* kAuditionId = "audition";
 
+[[nodiscard]] std::vector<float> valueSteps(const juce::RangedAudioParameter& parameter, int lastValueStep) {
+    std::vector<float> steps;
+    steps.reserve(static_cast<size_t>(lastValueStep + 2));
+    std::ranges::for_each(std::views::iota(0, lastValueStep + 1), [&](int step) {
+        steps.push_back(static_cast<float>(step) / static_cast<float>(lastValueStep));
+    });
+    const auto range = parameter.getNormalisableRange();
+    if (lastValueStep + 1 == kDialMenuSteps && range.start < 0.0f && range.end > 0.0f) {
+        const float zeroNorm = parameter.convertTo0to1(0.0f);
+        const bool hasZero = std::ranges::any_of(steps, [zeroNorm](float v) {
+            return std::abs(v - zeroNorm) < 1.0e-3f;
+        });
+        if (!hasZero)
+            steps.insert(std::ranges::upper_bound(steps, zeroNorm), zeroNorm);
+    }
+    return steps;
+}
+
 constexpr std::array<std::pair<const char*, const char*>, 22> kActions{ {
     { kAuditionId, "Audition" }, { "prevPreset", "Previous preset" }, { "nextPreset", "Next preset" },
     { "undo", "Undo" }, { "redo", "Redo" }, { "abA", "Compare A" }, { "abB", "Compare B" },
@@ -201,10 +219,12 @@ juce::PopupMenu ParameterRouting::menu(const juce::String& id) const {
 
     const auto& parameter = *entry->parameter;
     const float current = parameter.convertTo0to1(entry->effective.load());
+    const auto steps = valueSteps(parameter, entry->lastValueStep);
     juce::PopupMenu values;
-    std::ranges::for_each(std::views::iota(0, entry->lastValueStep + 1), [&](int step) {
-        const float normalised = static_cast<float>(step) / static_cast<float>(entry->lastValueStep);
-        values.addItem(kFirstValueItem + step, parameter.getText(normalised, 64), true, std::abs(current - normalised) < 1.0e-4f);
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, steps.size()), [&](size_t idx) {
+        const float normalised = steps[idx];
+        values.addItem(kFirstValueItem + static_cast<int>(idx), parameter.getText(normalised, 64), true,
+                       std::abs(current - normalised) < 1.0e-4f);
     });
     juce::PopupMenu menu;
     menu.addItem(kLockItem, "Lock Param", true, entry->isLocked.load());
@@ -229,9 +249,13 @@ void ParameterRouting::choose(const juce::String& id, int item) {
     }
 
     auto& parameter = *entry->parameter;
-    const float initial = parameter.getDefaultValue();
-    const float listed = static_cast<float>(item - kFirstValueItem) / static_cast<float>(entry->lastValueStep);
-    editParameter(parameter, item == kResetItem ? initial : listed);
+    const auto steps = valueSteps(parameter, entry->lastValueStep);
+    const int valueIndex = item - kFirstValueItem;
+    if (item != kResetItem && (valueIndex < 0 || valueIndex >= static_cast<int>(steps.size()))) return;
+    const float targetNorm = item == kResetItem ? parameter.getDefaultValue() : steps[static_cast<size_t>(valueIndex)];
+    entry->effective.store(parameter.convertFrom0to1(targetNorm));
+    entry->isOverridden.store(false);
+    editParameter(parameter, targetNorm);
 }
 
 void ParameterRouting::showMenu(const juce::String& id, juce::Component& target) {

@@ -195,7 +195,16 @@ OpenSmackerEditor::OpenSmackerEditor(OpenSmackerProcessor& owner)
     startTimerHz(30);
 }
 
-OpenSmackerEditor::~OpenSmackerEditor() { setLookAndFeel(nullptr); }
+OpenSmackerEditor::~OpenSmackerEditor() {
+    stopTimer();
+    juce::PopupMenu::dismissAllActiveMenus();
+    removeMouseListener(&menuOpener_);
+    workspace_.setViewedComponent(nullptr, false);
+    std::ranges::for_each(tabs_, [](Tab& tab) {
+        if (tab.page != nullptr) tab.page->setLookAndFeel(nullptr);
+    });
+    setLookAndFeel(nullptr);
+}
 
 void OpenSmackerEditor::refresh() {
     const auto settings = processor_.extendedSettings();
@@ -319,17 +328,26 @@ suite::PatchBrowserComponent::Callbacks OpenSmackerEditor::libraryCallbacks() {
     callbacks.onImportFiles = [this] {
         using Browser = juce::FileBrowserComponent;
         fileChooser_ = std::make_unique<juce::FileChooser>("Import presets or a patch pack", juce::File(), kPatchFiles);
-        fileChooser_->launchAsync(Browser::openMode | Browser::canSelectFiles | Browser::canSelectMultipleItems, [this](const juce::FileChooser& chooser) {
-            std::ranges::for_each(chooser.getResults(), [this](const juce::File& file) { processor_.importPatchFile(file); });
-            library_.reload();
-        });
+        const juce::Component::SafePointer<OpenSmackerEditor> safeThis(this);
+        fileChooser_->launchAsync(Browser::openMode | Browser::canSelectFiles | Browser::canSelectMultipleItems,
+                                  [safeThis](const juce::FileChooser& chooser) {
+                                      if (safeThis == nullptr) return;
+                                      std::ranges::for_each(chooser.getResults(), [safeThis](const juce::File& file) {
+                                          safeThis->processor_.importPatchFile(file);
+                                      });
+                                      safeThis->library_.reload();
+                                  });
     };
     callbacks.onExportZip = [this] {
         using Browser = juce::FileBrowserComponent;
         fileChooser_ = std::make_unique<juce::FileChooser>("Export a patch pack", juce::File(), "*.zip");
-        fileChooser_->launchAsync(Browser::saveMode | Browser::canSelectFiles, [this](const juce::FileChooser& chooser) {
-            if (chooser.getResult() != juce::File()) processor_.exportPatchPack(chooser.getResult());
-        });
+        const juce::Component::SafePointer<OpenSmackerEditor> safeThis(this);
+        fileChooser_->launchAsync(Browser::saveMode | Browser::canSelectFiles,
+                                  [safeThis](const juce::FileChooser& chooser) {
+                                      if (safeThis == nullptr) return;
+                                      if (chooser.getResult() != juce::File())
+                                          safeThis->processor_.exportPatchPack(chooser.getResult());
+                                  });
     };
     return callbacks;
 }
@@ -348,10 +366,13 @@ bool OpenSmackerEditor::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress('z', command, 0)) return performMidiAction("undo");
     if (key == juce::KeyPress('z', command | juce::ModifierKeys::shiftModifier, 0)) return performMidiAction("redo");
     if (key != juce::KeyPress(juce::KeyPress::escapeKey)) return false;
+    if (library_.isVisible() && library_.clearSearchIfNotEmpty()) return true;
+    if (presetBrowser_.isVisible() && presetBrowser_.clearSearchIfNotEmpty()) return true;
     const auto& overlays = overlays_.getChildren();
     const auto open = std::ranges::find_if(overlays, [](const juce::Component* overlay) { return overlay->isVisible(); });
     if (open == overlays.end()) return false;
     (*open)->setVisible(false);
+    overlays_.setVisible(false);
     return true;
 }
 

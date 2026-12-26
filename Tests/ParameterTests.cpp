@@ -554,3 +554,22 @@ TEST_CASE("Unknown buttons take no assignment", "[routing][actions]") {
     CHECK(rig.routing.hasAction("undo"));
     CHECK_FALSE(rig.routing.hasAction("explode"));
 }
+
+TEST_CASE("Reset to default clears a controller override even when the host is already at default, and output_db lists 0.0 dB",
+          "[routing][menu]") {
+    RoutingRig rig;
+    rig.routing.assignCc(params::kBodyLevel, 35);
+    rig.routing.applyCc(35, 0);
+    REQUIRE(rig.routing.isOverridden(params::kBodyLevel));
+    REQUIRE_THAT(rig.routing.displayValue(params::kBodyLevel), WithinAbs(0.0, 0.001));
+    rig.routing.choose(params::kBodyLevel, itemNamed(rig.routing.menu(params::kBodyLevel), "Reset to default").itemID);
+    CHECK_FALSE(rig.routing.isOverridden(params::kBodyLevel));
+    CHECK_THAT(rig.routing.displayValue(params::kBodyLevel), WithinAbs(0.85, 0.001));
+
+    const auto outputValues = valuesInMenu(rig, params::kOutput);
+    CHECK(std::ranges::find(outputValues, juce::String("0.0 dB")) != outputValues.end());
+    setValue(rig.state, params::kOutput, -6.0f);
+    const auto zeroItem = itemNamed(*itemNamed(rig.routing.menu(params::kOutput), "Value").subMenu, "0.0 dB");
+    rig.routing.choose(params::kOutput, zeroItem.itemID);
+    CHECK_THAT(hostValue(rig.state, params::kOutput), WithinAbs(0.0, 0.001));
+}

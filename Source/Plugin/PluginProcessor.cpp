@@ -504,6 +504,7 @@ juce::File OpenSmackerProcessor::renderHitToTemporaryWav() const {
     const auto note = params::noteName(current.strike.note).replaceCharacter('#', 's');
     const auto file = folder.getChildFile("openSmacker-" + note + "-" + juce::String(juce::Time::currentTimeMillis()) + ".wav");
     folder.createDirectory();
+    if (file.existsAsFile()) file.deleteFile();
     std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
     const auto options = juce::AudioFormatWriterOptions{}.withSampleRate(kExportRate).withNumChannels(2).withBitsPerSample(24);
     const auto writer = juce::WavAudioFormat().createWriterFor(stream, options);

@@ -1272,3 +1272,31 @@ TEST_CASE("Extended Settings shows only the settings openSmacker reads", "[suite
         CHECK_FALSE(shown.contains(unread));
     }
 }
+
+TEST_CASE("Right-click and Alt-click on the peak meter preserve the amber clip latch and Patch Library hides unbound Exp .syx",
+          "[plugin][gui][meter][library]") {
+    EditorRig rig;
+    const auto& readout = rig.find<juce::Label>("peak");
+    const auto calm = readout.findColour(juce::Label::textColourId);
+    rig.processor.displayPeak.store(1.15f);
+    rig.editor.refresh();
+    CHECK(readout.findColour(juce::Label::textColourId) != calm);
+
+    auto& meter = *readout.getParentComponent();
+    meter.mouseDown(mouseAt(meter, { 5.0f, 5.0f }, juce::ModifierKeys::rightButtonModifier));
+    meter.mouseDown(mouseAt(meter, { 5.0f, 5.0f }, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+    CHECK(readout.findColour(juce::Label::textColourId) != calm);
+
+    meter.mouseDown(mouseAt(meter, { 5.0f, 5.0f }, juce::ModifierKeys::leftButtonModifier));
+    CHECK(readout.findColour(juce::Label::textColourId) == calm);
+
+    rig.press("library");
+    auto& lib = rig.find("patchLibrary");
+    REQUIRE(lib.isVisible());
+    bool foundExpSyx = false;
+    std::ranges::for_each(shownIn(lib), [&](const juce::Component* c) {
+        if (const auto* btn = dynamic_cast<const juce::TextButton*>(c); btn != nullptr && btn->getButtonText() == "Exp .syx")
+            foundExpSyx = true;
+    });
+    CHECK_FALSE(foundExpSyx);
+}
