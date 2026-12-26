@@ -77,10 +77,10 @@ inline std::optional<int> parseNoteMidi(const juce::String& text) {
     while (index < trimmed.length() && trimmed[index] == ' ') ++index;
     if (index >= trimmed.length()) return std::nullopt;
     const juce::String octaveText = trimmed.substring(index);
-    if (octaveText.isEmpty() || !octaveText.containsOnly("0123456789")) return std::nullopt;
+    const auto digits = octaveText.startsWithChar('-') ? octaveText.substring(1) : octaveText;
+    if (digits.isEmpty() || !digits.containsOnly("0123456789")) return std::nullopt;
     const int octave = octaveText.getIntValue();
-    const int pitchClass = (basePc + alter + 120) % 12;
-    return (octave + 1) * 12 + pitchClass;
+    return (octave + 1) * 12 + basePc + alter;
 }
 
 inline std::pair<int, int> bandLimits(const juce::String& freqParamId) noexcept {

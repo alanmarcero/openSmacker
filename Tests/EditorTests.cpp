@@ -1300,3 +1300,123 @@ TEST_CASE("Right-click and Alt-click on the peak meter preserve the amber clip l
     });
     CHECK_FALSE(foundExpSyx);
 }
+
+TEST_CASE("Every parameter round-trips formatted text, parses plain zero, and ignores Cmd+Z during active text edits",
+          "[plugin][parameters][keyboard]") {
+    EditorRig rig;
+    const std::array<float, 5> stops{ 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+    std::ranges::for_each(rig.processor.getParameters(), [&](juce::AudioProcessorParameter* rawParam) {
+        auto* param = dynamic_cast<juce::RangedAudioParameter*>(rawParam);
+        REQUIRE(param != nullptr);
+        CAPTURE(param->getParameterID());
+        const auto defText = param->getText(param->getDefaultValue(), 64);
+        CHECK(param->getText(param->getValueForText(defText), 64) == defText);
+        std::ranges::for_each(stops, [&](float stop) {
+            const auto text = param->getText(stop, 64);
+            CAPTURE(stop, text);
+            CHECK(param->getText(param->getValueForText(text), 64) == text);
+        });
+    });
+
+    const auto textAfterParse = [&](const char* id, const juce::String& input) {
+        auto* param = rig.processor.parameters.getParameter(id);
+        REQUIRE(param != nullptr);
+        return param->getText(param->getValueForText(input), 64);
+    };
+    CHECK(textAfterParse(opensmacker::params::kOutput, "0") == "0.0 dB");
+    CHECK(textAfterParse(opensmacker::params::kOutput, "-6") == "-6.0 dB");
+    CHECK(textAfterParse(opensmacker::params::kEqLowDb, "0") == "0.0 dB");
+    CHECK(textAfterParse(opensmacker::params::kCeiling, "0") == "0.0 dB");
+    CHECK(textAfterParse(opensmacker::params::kRootNote, "C4") == "C4");
+    CHECK(textAfterParse(opensmacker::params::kRootNote, "Cb4") == "B3");
+    CHECK(textAfterParse(opensmacker::params::kRootNote, "60") == "C4");
+    CHECK(textAfterParse(opensmacker::params::kBodyLevel, "50%") == "50%");
+    CHECK(textAfterParse(opensmacker::params::kDistTone, "0") == "0%");
+    CHECK(textAfterParse(opensmacker::params::kBodyHighPass, "Off") == "Off");
+    CHECK(textAfterParse(opensmacker::params::kBodyLowPass, "Off") == "Off");
+    CHECK(textAfterParse(opensmacker::params::kClickHz, "1.5 kHz") == "1.50 kHz");
+    CHECK(textAfterParse(opensmacker::params::kEqLowFreq, "Cb2") == "B1");
+    CHECK(textAfterParse(opensmacker::params::kEqLowFreq, "100 Hz") == "G2");
+
+    rig.press(opensmacker::params::kMonoMode);
+    REQUIRE(rig.value(opensmacker::params::kMonoMode) == 1.0f);
+
+    juce::Label inlineEdit;
+    inlineEdit.setEditable(true);
+    inlineEdit.setBounds(0, 0, 40, 20);
+    rig.editor.addAndMakeVisible(inlineEdit);
+    inlineEdit.showEditor();
+    REQUIRE(inlineEdit.isBeingEdited());
+    CHECK_FALSE(rig.editor.keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK(rig.value(opensmacker::params::kMonoMode) == 1.0f);
+
+    inlineEdit.hideEditor(true);
+    CHECK(rig.editor.keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK(rig.value(opensmacker::params::kMonoMode) == 0.0f);
+
+    auto* out = rig.processor.parameters.getParameter(opensmacker::params::kOutput);
+    REQUIRE(out != nullptr);
+    out->setValueNotifyingHost(out->getDefaultValue());
+    const float defaultOutDb = out->convertFrom0to1(out->getDefaultValue());
+    rig.processor.routing().assignCc(opensmacker::params::kOutput, 21);
+    REQUIRE(rig.processor.routing().applyCc(21, 127));
+    REQUIRE(rig.processor.routing().isOverridden(opensmacker::params::kOutput));
+    rig.processor.routing().choose(opensmacker::params::kOutput, 1001);
+    CHECK_FALSE(rig.processor.routing().isOverridden(opensmacker::params::kOutput));
+    CHECK(juce::approximatelyEqual(rig.processor.routing().displayValue(opensmacker::params::kOutput), defaultOutDb));
+}
+
+TEST_CASE("Capture Wave 2 high-resolution renders across voice modes, pages, overlays, and sizes", "[plugin][gui][screenshots]") {
+    const auto folder = juce::SystemStats::getEnvironmentVariable("OPENSMACKER_WAVE2_RENDERS", {});
+    if (folder.isEmpty()) SKIP("Set OPENSMACKER_WAVE2_RENDERS to capture high-res snapshots");
+    const juce::File outDir(folder);
+    REQUIRE(outDir.createDirectory().wasOk());
+
+    EditorRig rig;
+    juce::Thread::sleep(400);
+
+    const auto save = [&](const juce::String& name) {
+        rig.editor.refresh();
+        const auto image = rig.editor.createComponentSnapshot(rig.editor.getLocalBounds(), true, 2.0f);
+        REQUIRE(image.isValid());
+        const auto file = outDir.getChildFile(name);
+        file.deleteFile();
+        juce::FileOutputStream stream(file);
+        REQUIRE(stream.openedOk());
+        REQUIRE(juce::PNGImageFormat().writeImageToStream(image, stream));
+    };
+
+    auto* voiceParam = rig.processor.parameters.getParameter(opensmacker::params::kVoiceMode);
+    REQUIRE(voiceParam != nullptr);
+    const std::array<const char*, 4> voices{ "Snare", "Tom", "Bell", "Rim" };
+    const std::array<std::pair<int, int>, 2> sizes{ { { 900, 570 }, { 1080, 764 } } };
+
+    std::ranges::for_each(sizes, [&](const auto& sz) {
+        rig.editor.setSize(sz.first, sz.second);
+        const auto tag = juce::String(sz.first) + "x" + juce::String(sz.second);
+        rig.press("page_hit");
+        std::ranges::for_each(std::views::iota(0, 4), [&](int v) {
+            voiceParam->setValueNotifyingHost(voiceParam->convertTo0to1(static_cast<float>(v)));
+            rig.editor.refresh();
+            save(juce::String("Hit-") + voices[static_cast<size_t>(v)] + "-ess-" + tag + ".png");
+        });
+        voiceParam->setValueNotifyingHost(0.0f);
+        auto& advToggle = rig.find<juce::Button>("viewToggle");
+        if (!advToggle.getToggleState()) rig.press("viewToggle");
+        rig.press("page_hit");
+        save("Hit-Snare-adv-" + tag + ".png");
+        rig.press("page_perform");
+        save("Perform-adv-" + tag + ".png");
+        rig.press("page_fx");
+        save("Effects-adv-" + tag + ".png");
+        if (advToggle.getToggleState()) rig.press("viewToggle");
+
+        rig.press("presets");
+        save("Presets-" + tag + ".png");
+        rig.press("presets");
+
+        rig.press("library");
+        save("Library-" + tag + ".png");
+        rig.press("library");
+    });
+}

@@ -39,6 +39,24 @@ suite::ToolbarTheme barTheme() {
     return colours;
 }
 
+bool hasActiveTextEditor(const juce::Component& root) {
+    if (const auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        focused != nullptr && (focused == &root || root.isParentOf(focused))) {
+        if (dynamic_cast<const juce::TextEditor*>(focused) != nullptr
+            || focused->findParentComponentOfClass<juce::TextEditor>() != nullptr)
+            return true;
+    }
+    const auto hasEditingLabel = [](const auto& self, const juce::Component& parent) -> bool {
+        return std::ranges::any_of(parent.getChildren(), [&](const juce::Component* child) {
+            if (!child->isVisible()) return false;
+            if (const auto* label = dynamic_cast<const juce::Label*>(child); label != nullptr && label->isBeingEdited())
+                return true;
+            return self(self, *child);
+        });
+    };
+    return hasEditingLabel(hasEditingLabel, root);
+}
+
 // findChildWithID searches only one level.
 juce::Button* findButton(juce::Component& root, const juce::String& id) {
     if (root.getComponentID() == id) return dynamic_cast<juce::Button*>(&root);
@@ -362,18 +380,21 @@ void OpenSmackerEditor::filesDropped(const juce::StringArray& files, int, int) {
 }
 
 bool OpenSmackerEditor::keyPressed(const juce::KeyPress& key) {
+    if (key == juce::KeyPress(juce::KeyPress::escapeKey)) {
+        if (library_.isVisible() && library_.clearSearchIfNotEmpty()) return true;
+        if (presetBrowser_.isVisible() && presetBrowser_.clearSearchIfNotEmpty()) return true;
+        const auto& overlays = overlays_.getChildren();
+        const auto open = std::ranges::find_if(overlays, [](const juce::Component* overlay) { return overlay->isVisible(); });
+        if (open == overlays.end()) return false;
+        (*open)->setVisible(false);
+        overlays_.setVisible(false);
+        return true;
+    }
+    if (hasActiveTextEditor(*this)) return false;
     constexpr auto command = juce::ModifierKeys::commandModifier;
     if (key == juce::KeyPress('z', command, 0)) return performMidiAction("undo");
     if (key == juce::KeyPress('z', command | juce::ModifierKeys::shiftModifier, 0)) return performMidiAction("redo");
-    if (key != juce::KeyPress(juce::KeyPress::escapeKey)) return false;
-    if (library_.isVisible() && library_.clearSearchIfNotEmpty()) return true;
-    if (presetBrowser_.isVisible() && presetBrowser_.clearSearchIfNotEmpty()) return true;
-    const auto& overlays = overlays_.getChildren();
-    const auto open = std::ranges::find_if(overlays, [](const juce::Component* overlay) { return overlay->isVisible(); });
-    if (open == overlays.end()) return false;
-    (*open)->setVisible(false);
-    overlays_.setVisible(false);
-    return true;
+    return false;
 }
 
 void OpenSmackerEditor::paint(juce::Graphics& g) {

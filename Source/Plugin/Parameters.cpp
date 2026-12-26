@@ -46,14 +46,8 @@ float parseMs(const juce::String& text) {
 
 // C4 is note 60. A plain number is a MIDI note.
 float parseNote(const juce::String& text) {
-    const auto name = text.trim();
-    const int letter = juce::String("C D EF G A B").indexOfIgnoreCase(name.substring(0, 1));
-    if (letter < 0 || name.isEmpty()) return name.getFloatValue();
-    const bool isSharp = name[1] == '#';
-    const bool isFlat = name.substring(1, 2).equalsIgnoreCase("b");
-    const int accidental = isSharp ? 1 : 0;
-    const int octave = name.substring(isSharp || isFlat ? 2 : 1).getIntValue();
-    return static_cast<float>(12 * (octave + 1) + letter + (isFlat ? -1 : accidental));
+    if (const auto midi = suite::eq::parseNoteMidi(text)) return static_cast<float>(*midi);
+    return text.trim().getFloatValue();
 }
 
 const Format kNumber{ [](float value) { return juce::String(value, 2); }, parseNumber };
@@ -112,9 +106,8 @@ public:
                               suite::eq::noteToHz(initial),
                               juce::AudioParameterFloatAttributes()
                                   .withStringFromValueFunction([low, high](float hz, int) { return suite::eq::formatNote(hz, low, high); })
-                                  .withValueFromStringFunction([](const juce::String& text) {
-                                      if (!juce::CharacterFunctions::isLetter(text.trim()[0])) return parseHz(text);
-                                      return suite::eq::noteToHz(juce::roundToInt(parseNote(text)));
+                                  .withValueFromStringFunction([low, high](const juce::String& text) {
+                                      return suite::eq::parseNoteOrHz(text, low, high, parseHz);
                                   })),
           numNotes_(high - low + 1) {}
 
