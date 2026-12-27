@@ -38,7 +38,7 @@ struct Strike {
 // Owns the voices and decides which ones a new strike replaces.
 class HitPool {
 public:
-    static constexpr size_t kPolyphony = 8;
+    static constexpr size_t kPolyphony = 24;
     static constexpr int kMaxStrokes = 5;
 
     void prepare(double sampleRate);

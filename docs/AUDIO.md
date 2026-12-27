@@ -47,7 +47,7 @@ Higher partials fade sooner, and `Ring` stretches them. A harder hit raises them
 
 `Body decay` and `Wire decay` are the times until those layers are silent, and the curves set how early they drop. A new hit stops the one before it with a short fade.
 
-With `Hold MIDI notes`, the MIDI envelope takes the place of both decays while a key is down. Up to 8 notes sound together, and a ninth note replaces the oldest. These hits always play as one-shots: `Audition`, rolls, frozen hits, reverse swells, and the strokes of a flam before the full hit.
+With `Hold MIDI notes`, the MIDI envelope takes the place of both decays while a key is down. Up to 24 notes sound together, and a twenty-fifth note replaces the oldest. These hits always play as one-shots: `Audition`, rolls, frozen hits, reverse swells, and the strokes of a flam before the full hit.
 
 A flam starts on the note. The full hit follows after `Spacing` times the number of strokes before it.
 

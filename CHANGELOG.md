@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.0.3
+
+- Raised Hold MIDI note polyphony from 8 to 24 voices while preserving mono/choke modes and per-hit loudness.
+- Excluded `python`, `python3`, and `pythonw` helper processes from writing the last-session state file.
+- Verified the Windows VST3 binary exists and is non-empty in CI before `pluginval` validation and packaging.
+
 ## v3.0.2
 
 - Added clean editor destructor listener, timer, and hidden-tab `LookAndFeel` teardown, truncated temporary WAV files before re-rendering drag hits, and widened `Auto-Audition` in the Patch Browser.

@@ -17,9 +17,7 @@ constexpr int kBeatSamples = 24000;
 constexpr int kTomRoot = 45;
 constexpr double kRootHz = 110.0;
 constexpr double kNote57Hz = 220.0;
-constexpr double kNote50Hz = 146.832;
 constexpr double kNote64Hz = 329.628;
-constexpr double kNote85Hz = 1108.731;
 constexpr size_t kBodyLayer = 0;
 constexpr size_t kWireLayer = 1;
 constexpr size_t kStrikeLayer = 2;
@@ -211,9 +209,10 @@ TEST_CASE("The sustain pedal holds released notes until it lifts", "[engine][not
 TEST_CASE("Lifting the pedal leaves a key that is still down alone", "[engine][notes]") {
     // The taps leave a pedalled note behind in every voice.
     std::vector<InputEvent> events{ ControlChange{ .controller = 64, .value = 127 } };
-    std::ranges::for_each(std::views::iota(0, 40), [&events](int tap) {
-        events.push_back(NoteOn{ .sample = 100 * tap, .note = 57 });
-        events.push_back(NoteOff{ .sample = 100 * tap + 50, .note = 57 });
+    constexpr int kTaps = static_cast<int>(HitPool::kPolyphony) * HitPool::kMaxStrokes;
+    std::ranges::for_each(std::views::iota(0, kTaps), [&events](int tap) {
+        events.push_back(NoteOn{ .sample = 20 * tap, .note = 57 });
+        events.push_back(NoteOff{ .sample = 20 * tap + 10, .note = 57 });
     });
     events.push_back(NoteOn{ .sample = 4800, .note = 57 });
     events.push_back(ControlChange{ .sample = 9600, .controller = 64, .value = 0 });
@@ -249,12 +248,35 @@ TEST_CASE("Auditions never take the voice of a held note", "[engine][notes]") {
     CHECK(levelAt(take, kNote57Hz, 700.0) > 0.1f);
 }
 
-TEST_CASE("A ninth held note replaces the oldest", "[engine][notes]") {
+TEST_CASE("Twenty-four overlapping held notes render cleanly without stealing", "[engine][notes]") {
+    STATIC_REQUIRE(HitPool::kPolyphony == 24);
     EngineRig rig(heldTom());
-    const auto take = rig.play(48000, { NoteOn{ .note = kTomRoot }, NoteOn{ .note = 50 }, NoteOn{ .note = 55 }, NoteOn{ .note = 60 }, NoteOn{ .note = 65 },
-                                        NoteOn{ .note = 70 }, NoteOn{ .note = 75 }, NoteOn{ .note = 80 }, NoteOn{ .sample = 10, .note = 85 } });
-    CHECK(levelAt(take, kRootHz) < levelAt(take, kNote85Hz) * 0.1f);
-    CHECK(levelAt(take, kNote50Hz) > levelAt(take, kNote85Hz) * 0.5f);
+    std::vector<InputEvent> events;
+    std::ranges::transform(std::views::iota(0, static_cast<int>(HitPool::kPolyphony)), std::back_inserter(events),
+                           [](int index) { return NoteOn{ .sample = index, .note = kTomRoot + 2 * index }; });
+    const auto take = rig.play(48000, events);
+    CHECK(probe::allFinite(take.left));
+    CHECK(probe::allFinite(take.right));
+    CHECK(probe::peak(take.left) > 0.1f);
+    const double newestHz = trackedFrequencyHz(kTomRoot + 2 * (static_cast<int>(HitPool::kPolyphony) - 1), rig.settings);
+    const float newestLevel = levelAt(take, newestHz);
+    CHECK(newestLevel > 0.01f);
+    CHECK(std::ranges::all_of(std::views::iota(0, static_cast<int>(HitPool::kPolyphony)), [&](int index) {
+        return levelAt(take, trackedFrequencyHz(kTomRoot + 2 * index, rig.settings)) > newestLevel * 0.5f;
+    }));
+}
+
+TEST_CASE("A twenty-fifth held note replaces the oldest", "[engine][notes]") {
+    EngineRig rig(heldTom());
+    std::vector<InputEvent> events;
+    std::ranges::transform(std::views::iota(0, static_cast<int>(HitPool::kPolyphony)), std::back_inserter(events),
+                           [](int index) { return NoteOn{ .note = kTomRoot + 2 * index }; });
+    const int newestNote = kTomRoot + 2 * static_cast<int>(HitPool::kPolyphony);
+    events.push_back(NoteOn{ .sample = 10, .note = newestNote });
+    const auto take = rig.play(48000, events);
+    const float newestLevel = levelAt(take, trackedFrequencyHz(newestNote, rig.settings));
+    CHECK(levelAt(take, kRootHz) < newestLevel * 0.1f);
+    CHECK(levelAt(take, trackedFrequencyHz(kTomRoot + 2, rig.settings)) > newestLevel * 0.5f);
 }
 
 TEST_CASE("All notes off releases held notes", "[engine][notes]") {

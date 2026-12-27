@@ -14,7 +14,7 @@ The editor has three pages. `Hit` shapes the sound, `Perform` holds flams, rolls
 - A pitch dive of up to 6 octaves, and a second, faster snap of up to 5 octaves for a harder attack. `Root` sets the note that `Audition` and rolls play, and `Tracking` sets how far the pitch follows the keys.
 - Four wire sources (`Snare Wires`, `White Sizzle`, `Velvet Air`, `Metallic Ring`) and four transients (`Stick`, `Mallet`, `Rimshot`, `Laser`), each with its own level and filters.
 - Separate decay times and curves for the body and the wires, from 15 ms to 4 s until silence.
-- `Hold MIDI notes` turns the drum into an instrument with an ADSR envelope and up to 8 notes. `Mono` lets each hit stop the one before it.
+- `Hold MIDI notes` turns the drum into an instrument with an ADSR envelope and up to 24 notes. `Mono` lets each hit stop the one before it.
 - `Freeze` renders the hit into the project and plays the recording on every key. Levels, filters, and effects stay live.
 - Flams of 1 to 5 strokes, and host-synced rolls with accents and probability.
 - Reverse swells that land on the beat, 4x oversampled drive, a parallel compressor, a tempo echo, and a reverb with a gate that reopens on every hit.
