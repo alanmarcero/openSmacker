@@ -80,16 +80,36 @@ public:
 
     void clearInfo() { setInfo({}, {}, -1, false, false, {}); }
 
+    void setVersionText(const juce::String &version)
+    {
+        if (versionText_ == version)
+            return;
+        versionText_ = version;
+        repaint();
+    }
+
+    const juce::String &versionText() const noexcept { return versionText_; }
+
     void paint(juce::Graphics &g) override
     {
         g.fillAll(theme_.bg);
         g.setColour(theme_.border);
         g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
 
-        auto area = getLocalBounds().reduced(8, 0);
-        g.setFont(juce::FontOptions(11.0f));
+        auto area = getLocalBounds().reduced(8, 1);
+        g.setFont(juce::FontOptions(11.5f));
+
+        if (versionText_.isNotEmpty()) {
+            area.removeFromRight(18);
+            const int verW = std::max(44, juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), versionText_) + 6);
+            const auto verRect = area.removeFromRight(verW);
+            area.removeFromRight(8);
+            g.setColour(theme_.ink.withAlpha(0.72f));
+            g.drawText(versionText_, verRect, juce::Justification::centredRight, false);
+        }
 
         if (name_.isEmpty()) {
+            g.setFont(juce::FontOptions(11.0f));
             g.setColour(theme_.muted);
             g.drawText("Hover any control for value, MIDI CC, and right-click options (Shift: fine drag, Double-click: reset)",
                        area, juce::Justification::centredLeft, true);
@@ -131,6 +151,11 @@ private:
     juce::String name_;
     juce::String value_;
     juce::String desc_;
+    juce::String versionText_{
+#ifdef JucePlugin_VersionString
+        "v" JucePlugin_VersionString
+#endif
+    };
     int cc_ = -1;
     bool locked_ = false;
     bool learning_ = false;

@@ -3,6 +3,7 @@
 #include "suite/LastSessionState.h"
 #include "suite/ParameterUndo.h"
 #include "suite/PresetLibrary.h"
+#include "suite/SuiteToolbar.h"
 
 #include <thread>
 
@@ -160,4 +161,10 @@ TEST_CASE("Crash recovery checks the file the Standalone app saves", "[suite][se
     CHECK(suite::LastSessionState::standaloneSettingsFile()
           == juce::File("~/Library/Application Support/" JucePlugin_Name ".settings"));
 #endif
+}
+
+TEST_CASE("Hover info bar defaults to the plugin version string", "[suite][toolbar]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    suite::HoverInfoBar bar;
+    CHECK(bar.versionText() == "v" JucePlugin_VersionString);
 }

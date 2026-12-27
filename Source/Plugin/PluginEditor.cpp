@@ -408,8 +408,6 @@ void OpenSmackerEditor::paint(juce::Graphics& g) {
     g.setFont(nameFont);
     g.drawText(JucePlugin_Name, 72, 12, nameWidth + 2, 30, juce::Justification::centredLeft);
     g.setColour(theme::kTextDim);
-    g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-    g.drawText("v" JucePlugin_VersionString, 72 + nameWidth + 8, 17, 58, 24, juce::Justification::centredLeft);
     g.setFont(juce::FontOptions(opensmacker::ui::kLabelFont));
     g.drawText("Percussion synthesizer", 73, 40, 175, 18, juce::Justification::centredLeft);
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.0.4
+
+- Moved the plugin version label from the top-left header to the bottom-right corner of the hover info bar.
+
 ## v3.0.3
 
 - Raised Hold MIDI note polyphony from 8 to 24 voices while preserving mono/choke modes and per-hit loudness.
