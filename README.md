@@ -2,7 +2,7 @@
 
 A tunable percussion synthesizer plugin for snares, toms, bells, and rim shots. Each hit layers a struck drum body, wires, and a transient. The pitch, tail, drive, reverb, reverse, output, and MIDI controls work the same way as in openKicker.
 
-[Download latest release](https://github.com/alanmarcero/openSmacker/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
+[Download latest release](https://github.com/alanmarcero/openSmacker/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
 ![openSmacker](docs/screenshots/preview.png)
 
@@ -71,7 +71,7 @@ Version 3 has a new synth. Projects, A/B slots, and user presets from version 2 
 
 ## Installation
 
-Install with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) (recommended) to download and place plugin binaries automatically.
+Install with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) (recommended) to download and place plugin binaries automatically.
 
 For manual installation on Windows x64, download `openSmacker-Windows.zip` from the [latest GitHub Release](https://github.com/alanmarcero/openSmacker/releases/latest), extract it, and copy the formats you use into standard system plugin directories:
 
