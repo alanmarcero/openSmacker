@@ -2,7 +2,7 @@
 
 A tunable percussion synthesizer plugin for snares, toms, bells, and rim shots. Each hit layers a struck drum body, wires, and a transient. The pitch, tail, drive, reverb, reverse, output, and MIDI controls work the same way as in openKicker.
 
-[Download latest release](https://github.com/alanmarcero/openSmacker-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
+[Download latest release](https://github.com/alanmarcero/openSmacker/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
 ![openSmacker](docs/screenshots/preview.png)
 
@@ -68,6 +68,19 @@ The limiter looks 64 samples ahead, and the plugin reports that latency to the h
 ## Projects from version 2
 
 Version 3 has a new synth. Projects, A/B slots, and user presets from version 2 load with their controls converted, their MIDI CC assignments, and their frozen hits. They do not sound identical, so keep version 2 for a mix that must not change.
+
+## Installation
+
+Install with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) (recommended) to download and place plugin binaries automatically.
+
+For manual installation on Windows x64, download `openSmacker-Windows.zip` from the [latest GitHub Release](https://github.com/alanmarcero/openSmacker/releases/latest), extract it, and copy the formats you use into standard system plugin directories:
+
+- VST3 (`openSmacker.vst3`): `C:\Program Files\Common Files\VST3`
+- CLAP (`openSmacker.clap`): `C:\Program Files\Common Files\CLAP`
+- LV2 (`openSmacker.lv2`): `C:\Program Files\Common Files\LV2`
+- Standalone (`openSmacker.exe`): run from any folder
+
+If macOS or Linux release archives are published later, standard plugin folders are `/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/Components` (AU), and `/Library/Audio/Plug-Ins/LV2` on macOS, and `~/.vst3` and `~/.lv2` on Linux. Rescan plugins in your DAW after copying files.
 
 ## Formats and platforms
 
