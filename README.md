@@ -11,7 +11,7 @@ A tunable percussion synthesizer plugin for snares, toms, bells, and rim shots. 
 The editor has three pages. `Hit` shapes the sound, `Perform` holds flams, rolls, velocity, and MIDI, and `Effects` holds reverse, drive, compressor, echo, and reverb. `Advanced controls` adds the less common controls to every page.
 
 - Four drums (`Snare`, `Tom`, `Bell`, `Rim`) on pads next to a waveform of the hit as it plays, with every effect included.
-- A pitch dive of up to 6 octaves, and a second, faster snap of up to 5 octaves for a harder attack. `Root` sets the note that `Audition` and rolls play, and `Tracking` sets how far the pitch follows the keys.
+- A pitch dive of up to 6 octaves, and a second, faster snap of up to 5 octaves for a harder attack. `Root` sets the pitch that C3 plays, and `Audition` and rolls play C3. `Tracking` sets how far the pitch follows the keys above and below C3. Note names follow the hosts that call MIDI note 60 "C3".
 - Four wire sources (`Snare Wires`, `White Sizzle`, `Velvet Air`, `Metallic Ring`) and four transients (`Stick`, `Mallet`, `Rimshot`, `Laser`), each with its own level and filters.
 - Separate decay times and curves for the body and the wires, from 15 ms to 4 s until silence.
 - `Hold MIDI notes` turns the drum into an instrument with an ADSR envelope and up to 24 notes. `Mono` lets each hit stop the one before it.
@@ -29,13 +29,13 @@ Controls in italics appear with `Advanced controls`. Double-click a value to typ
 | Page | Card | Controls |
 | --- | --- | --- |
 | Hit | MIDI playback | Hold MIDI notes, Mono, Freeze |
-| Hit | Pitch dive | Root (C1 to C7), Tracking, Dive range (0 to 6 octaves), Dive time (5 to 400 ms), *Dive curve*, *Snap range* (0 to 5 octaves), *Snap time* (0.2 to 12 ms) |
+| Hit | Pitch dive | Root (C0 to C6), Tracking, Dive range (0 to 6 octaves), Dive time (5 to 400 ms), *Dive curve*, *Snap range* (0 to 5 octaves), *Snap time* (0.2 to 12 ms) |
 | Hit | Body | Level, Ring, *High pass*, *Low pass* |
 | Hit | Wires | Source, Level, Tension, Width (0 to 200%), *Attack* (0 to 20 ms), *Hold* (0 to 30 ms), *High pass*, *Low pass* |
 | Hit | Transient | Source, Level, Tone (500 Hz to 14 kHz), Length (0.5 to 40 ms), Punch, *High pass*, *Low pass* |
 | Hit | Tail | Body decay, Body curve, Wire decay, Wire curve |
 | Hit | MIDI envelope | Attack, Decay, Sustain, Release (up to 20 s) |
-| Hit | Output | Low EQ (A0 to A2), Mid EQ (A3 to A5), High EQ (A6 to A8), each +/-12 dB, Width, Output (-24 to +12 dB), Ceiling (-18 to 0 dB), Limiter, peak meter |
+| Hit | Output | Low EQ (A-1 to A1), Mid EQ (A2 to A4), High EQ (A5 to A7), each +/-12 dB, Width, Output (-24 to +12 dB), Ceiling (-18 to 0 dB), Limiter, peak meter |
 | Perform | Flam | Strokes (1 to 5), Spacing (2 to 45 ms), Level, *Decay*, *Humanize*, *Width* |
 | Perform | Roll | Roll, Rate (`1/8`, `1/16`, `1/32`), Velocity, Accent, *Accent every* (1 to 16), *Probability* |
 | Perform | Velocity, Pressure | One amount each for the body, the wires, and the transient |

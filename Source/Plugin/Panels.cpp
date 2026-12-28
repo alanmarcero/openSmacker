@@ -193,8 +193,8 @@ std::unique_ptr<Page> makeHitPage(OpenSmackerProcessor& processor) {
 
     page->addRow(0,
         card({ "Pitch dive", theme::kCyan, {
-            { { params::kRootNote, "Root", "The note that Audition and Roll play, and that Tracking counts from.", { kNotFrozen } },
-              { params::kKeyTracking, "Tracking", "How far the pitch follows the keys. 0% plays every key at Root.", { kNotFrozen } },
+            { { params::kRootNote, "Root", "The pitch of C3, the key that Audition and Roll play.", { kNotFrozen } },
+              { params::kKeyTracking, "Tracking", "How far the pitch follows the keys, counted from C3. 0% plays every key at Root.", { kNotFrozen } },
               { params::kSweepOctaves, "Dive range", "How far above the note the hit starts.", { kNotFrozen } },
               { params::kSweepMs, "Dive time", "Time until the pitch reaches the note.", { kNotFrozen, kHasDive } } },
             { { params::kSweepShape, "Dive curve", "Higher values drop faster at the start.", { kNotFrozen, kHasDive }, kAdvanced },

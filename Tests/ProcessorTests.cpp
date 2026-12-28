@@ -32,7 +32,8 @@ using Catch::Matchers::WithinRel;
 
 namespace {
 
-constexpr int kRootKey = 57;
+// The default Root is A2, which plays at C3.
+constexpr int kRootKey = core::kBaseKey;
 constexpr double kRootHz = 220.0;
 constexpr int kReverseBeatEnd = 1;
 constexpr int kReverseBeatFour = 2;
@@ -347,16 +348,18 @@ TEST_CASE("The peak waits until the meter takes it", "[processor][display]") {
     CHECK(rig.processor.displayPeak.load() < loudest * 0.01f);
 }
 
-TEST_CASE("An audition shows the root note", "[processor][display]") {
+TEST_CASE("An audition shows C3 at the pitch of Root", "[processor][display]") {
     ProcessorRig rig;
     rig.set(params::kRootNote, 45.0f);
-    CHECK(rig.processor.currentHit().strike.note == 45);
+    CHECK(rig.processor.currentHit().strike.note == core::kBaseKey);
     rig.play(512, { { noteOn(64, 0.5f) } });
     CHECK(rig.processor.currentHit().strike.note == 64);
     CHECK_THAT(rig.processor.currentHit().strike.velocity, WithinAbs(0.5, 0.01));
     rig.processor.triggerAudition();
     CHECK(probe::peak(side(rig.play(4800), 0)) > 0.1f);
-    CHECK(rig.processor.currentHit().strike.note == 45);
+    const auto hit = rig.processor.currentHit();
+    CHECK(hit.strike.note == core::kBaseKey);
+    CHECK_THAT(core::trackedFrequencyHz(hit.strike.note, hit.settings), WithinRel(110.0, 1.0e-9));
 }
 
 TEST_CASE("The host learns how long the tail still is", "[processor]") {
@@ -777,7 +780,7 @@ TEST_CASE("The exported file is the last hit at its note and velocity", "[proces
     rig.play(512, { { noteOn(kRootKey + 13, 0.5f) } });
     const auto file = rig.processor.renderHitToTemporaryWav();
     REQUIRE(file.existsAsFile());
-    CHECK(file.getFileName().startsWith("openSmacker-As4-"));
+    CHECK(file.getFileName().startsWith("openSmacker-Cs4-"));
     std::unique_ptr<juce::AudioFormatReader> reader(juce::WavAudioFormat().createReaderFor(file.createInputStream().release(), true));
     REQUIRE(reader != nullptr);
     CHECK(reader->numChannels == 2);

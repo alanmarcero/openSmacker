@@ -27,7 +27,7 @@ struct Overloaded : Handlers... {
 } // namespace
 
 double trackedFrequencyHz(int note, const EngineSettings& settings) noexcept {
-    const double semitones = settings.rootNote - 69 + (note - settings.rootNote) * static_cast<double>(settings.keyTracking)
+    const double semitones = settings.rootNote - 69 + (note - kBaseKey) * static_cast<double>(settings.keyTracking)
         + 0.01 * static_cast<double>(settings.masterTuneCents);
     return 440.0 * std::exp2(semitones / 12.0);
 }
@@ -139,7 +139,7 @@ void SmackEngine::handle(const InputEvent& event, const ControllerHook& hook) no
         const float velocity = std::clamp(dsp::finiteOr(note.velocity), 0.0f, 1.0f);
         if (velocity <= 0.0f) return;
         ++hitCount_;
-        const int key = note.isAudition ? live_.rootNote : note.note;
+        const int key = note.isAudition ? kBaseKey : note.note;
         const bool isFrozen = live_.frozen != nullptr;
         Strike hit{ .note = key,
                     .channel = note.channel,

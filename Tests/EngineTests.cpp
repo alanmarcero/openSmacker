@@ -16,8 +16,11 @@ constexpr double kBpm = 120.0;
 constexpr int kBeatSamples = 24000;
 constexpr int kTomRoot = 45;
 constexpr double kRootHz = 110.0;
-constexpr double kNote57Hz = 220.0;
-constexpr double kNote64Hz = 329.628;
+// These keys play the tom one octave, and one octave and a fifth, above its Root.
+constexpr int kHighKey = kBaseKey + 12;
+constexpr int kHigherKey = kBaseKey + 19;
+constexpr double kHighHz = 220.0;
+constexpr double kHigherHz = 329.628;
 constexpr size_t kBodyLayer = 0;
 constexpr size_t kWireLayer = 1;
 constexpr size_t kStrikeLayer = 2;
@@ -113,16 +116,31 @@ TEST_CASE("The engine is silent until a note arrives", "[engine]") {
     CHECK(probe::peak(rig.play(4800).left) == 0.0f);
 }
 
-TEST_CASE("Audition plays the root note", "[engine][pitch]") {
+TEST_CASE("Audition plays the pitch of Root", "[engine][pitch]") {
     EngineRig rig(steadyTom());
     const auto take = rig.play(48000, { NoteOn{ .note = 100, .isAudition = true } });
     CHECK_THAT(latePitch(take), WithinRel(kRootHz, 0.002));
 }
 
+TEST_CASE("C3 plays the pitch of Root, and other keys count semitones from C3", "[engine][pitch]") {
+    std::ranges::for_each(std::array{ 24, 45, 57, 69, 96 }, [](int root) {
+        EngineSettings settings;
+        settings.rootNote = root;
+        const double rootHz = 440.0 * std::exp2((root - 69) / 12.0);
+        CHECK_THAT(trackedFrequencyHz(kBaseKey, settings), WithinRel(rootHz, 1.0e-9));
+        CHECK_THAT(trackedFrequencyHz(kBaseKey - 12, settings), WithinRel(rootHz / 2.0, 1.0e-9));
+        CHECK_THAT(trackedFrequencyHz(kBaseKey + 7, settings), WithinRel(rootHz * std::exp2(7.0 / 12.0), 1.0e-9));
+        settings.keyTracking = 0.5f;
+        CHECK_THAT(trackedFrequencyHz(kBaseKey, settings), WithinRel(rootHz, 1.0e-9));
+        CHECK_THAT(trackedFrequencyHz(kBaseKey + 24, settings), WithinRel(rootHz * 2.0, 1.0e-9));
+    });
+}
+
 TEST_CASE("Full key tracking plays the key that was pressed", "[engine][pitch]") {
     EngineRig rig(steadyTom());
-    const auto take = rig.play(48000, { NoteOn{ .note = 57 } });
-    CHECK_THAT(latePitch(take), WithinRel(kNote57Hz, 0.002));
+    CHECK_THAT(latePitch(rig.play(48000, { NoteOn{ .note = kBaseKey } })), WithinRel(kRootHz, 0.002));
+    const auto take = rig.play(48000, { NoteOn{ .note = kHighKey } });
+    CHECK_THAT(latePitch(take), WithinRel(kHighHz, 0.002));
 }
 
 TEST_CASE("Without key tracking every key plays the root", "[engine][pitch]") {
@@ -135,47 +153,47 @@ TEST_CASE("Without key tracking every key plays the root", "[engine][pitch]") {
 
 TEST_CASE("Pitch bend moves a sounding note", "[engine][pitch]") {
     EngineRig rig(steadyTom());
-    const auto take = rig.play(48000, { NoteOn{ .note = kTomRoot }, PitchBend{ .sample = 4800, .semitones = 12.0f } });
-    CHECK_THAT(latePitch(take), WithinRel(kNote57Hz, 0.002));
+    const auto take = rig.play(48000, { NoteOn{ .note = kBaseKey }, PitchBend{ .sample = 4800, .semitones = 12.0f } });
+    CHECK_THAT(latePitch(take), WithinRel(kHighHz, 0.002));
 }
 
 TEST_CASE("Master tune shifts the pitch in cents", "[engine][pitch]") {
     auto settings = steadyTom();
     settings.masterTuneCents = 1200.0f;
     EngineRig rig(settings);
-    CHECK_THAT(latePitch(rig.play(48000, { NoteOn{ .note = kTomRoot } })), WithinRel(kNote57Hz, 0.002));
+    CHECK_THAT(latePitch(rig.play(48000, { NoteOn{ .note = kBaseKey } })), WithinRel(kHighHz, 0.002));
 }
 
 TEST_CASE("A new one-shot cuts the last one", "[engine][notes]") {
     EngineRig rig(steadyTom());
-    const auto take = rig.play(48000, { NoteOn{ .note = 57 }, NoteOn{ .sample = 4800, .note = 64 } });
-    CHECK(levelAt(take, kNote57Hz) < levelAt(take, kNote64Hz) * 0.02f);
+    const auto take = rig.play(48000, { NoteOn{ .note = kHighKey }, NoteOn{ .sample = 4800, .note = kHigherKey } });
+    CHECK(levelAt(take, kHighHz) < levelAt(take, kHigherHz) * 0.02f);
 }
 
 TEST_CASE("Hold mode plays notes together", "[engine][notes]") {
     EngineRig rig(heldTom());
-    const auto take = rig.play(48000, { NoteOn{ .note = 57 }, NoteOn{ .sample = 4800, .note = 64 } });
-    CHECK(levelAt(take, kNote57Hz) > levelAt(take, kNote64Hz) * 0.5f);
+    const auto take = rig.play(48000, { NoteOn{ .note = kHighKey }, NoteOn{ .sample = 4800, .note = kHigherKey } });
+    CHECK(levelAt(take, kHighHz) > levelAt(take, kHigherHz) * 0.5f);
 }
 
 TEST_CASE("Mono mode keeps only the last held note", "[engine][notes]") {
     auto settings = heldTom();
     settings.monoMode = true;
     EngineRig rig(settings);
-    const auto take = rig.play(48000, { NoteOn{ .note = 57 }, NoteOn{ .sample = 4800, .note = 64 } });
-    CHECK(levelAt(take, kNote57Hz) < levelAt(take, kNote64Hz) * 0.02f);
+    const auto take = rig.play(48000, { NoteOn{ .note = kHighKey }, NoteOn{ .sample = 4800, .note = kHigherKey } });
+    CHECK(levelAt(take, kHighHz) < levelAt(take, kHigherHz) * 0.02f);
 }
 
 TEST_CASE("A held note sounds until its key is released", "[engine][notes]") {
     EngineRig rig(heldTom());
-    const auto held = rig.play(96000, { NoteOn{ .note = 57 } });
+    const auto held = rig.play(96000, { NoteOn{ .note = kHighKey } });
     CHECK(probe::rms(probe::slice(held.left, 1800.0, 200.0, kRate)) > 0.1f);
-    const auto released = rig.play(4800, { NoteOff{ .note = 57 } });
+    const auto released = rig.play(4800, { NoteOff{ .note = kHighKey } });
     CHECK(probe::peak(probe::slice(released.left, 50.0, 50.0, kRate)) == 0.0f);
 }
 
 TEST_CASE("A key on another channel does not release the note", "[engine][notes]") {
-    const auto take = EngineRig(heldTom()).play(48000, { NoteOn{ .note = 57 }, NoteOff{ .sample = 100, .note = 57, .channel = 2 } });
+    const auto take = EngineRig(heldTom()).play(48000, { NoteOn{ .note = kHighKey }, NoteOff{ .sample = 100, .note = kHighKey, .channel = 2 } });
     CHECK(probe::rms(probe::slice(take.left, 800.0, 200.0, kRate)) > 0.1f);
 }
 
@@ -192,15 +210,15 @@ TEST_CASE("Auditions and frozen hits end by themselves in Hold mode", "[engine][
 }
 
 TEST_CASE("Striking a held key again replaces its note", "[engine][notes]") {
-    const auto once = EngineRig(heldTom()).play(48000, { NoteOn{ .note = 57 } });
-    const auto twice = EngineRig(heldTom()).play(48000, { NoteOn{ .note = 57 }, NoteOn{ .sample = 4800, .note = 57 } });
-    CHECK_THAT(levelAt(twice, kNote57Hz), WithinRel(levelAt(once, kNote57Hz), 0.01f));
+    const auto once = EngineRig(heldTom()).play(48000, { NoteOn{ .note = kHighKey } });
+    const auto twice = EngineRig(heldTom()).play(48000, { NoteOn{ .note = kHighKey }, NoteOn{ .sample = 4800, .note = kHighKey } });
+    CHECK_THAT(levelAt(twice, kHighHz), WithinRel(levelAt(once, kHighHz), 0.01f));
 }
 
 TEST_CASE("The sustain pedal holds released notes until it lifts", "[engine][notes]") {
     EngineRig rig(heldTom());
-    const auto pedalled = rig.play(48000, { NoteOn{ .note = 57 }, ControlChange{ .sample = 100, .controller = 64, .value = 127 },
-                                            NoteOff{ .sample = 200, .note = 57 } });
+    const auto pedalled = rig.play(48000, { NoteOn{ .note = kHighKey }, ControlChange{ .sample = 100, .controller = 64, .value = 127 },
+                                            NoteOff{ .sample = 200, .note = kHighKey } });
     CHECK(probe::rms(probe::slice(pedalled.left, 800.0, 200.0, kRate)) > 0.1f);
     const auto lifted = rig.play(4800, { ControlChange{ .controller = 64, .value = 0 } });
     CHECK(probe::peak(probe::slice(lifted.left, 50.0, 50.0, kRate)) == 0.0f);
@@ -211,10 +229,10 @@ TEST_CASE("Lifting the pedal leaves a key that is still down alone", "[engine][n
     std::vector<InputEvent> events{ ControlChange{ .controller = 64, .value = 127 } };
     constexpr int kTaps = static_cast<int>(HitPool::kPolyphony) * HitPool::kMaxStrokes;
     std::ranges::for_each(std::views::iota(0, kTaps), [&events](int tap) {
-        events.push_back(NoteOn{ .sample = 20 * tap, .note = 57 });
-        events.push_back(NoteOff{ .sample = 20 * tap + 10, .note = 57 });
+        events.push_back(NoteOn{ .sample = 20 * tap, .note = kHighKey });
+        events.push_back(NoteOff{ .sample = 20 * tap + 10, .note = kHighKey });
     });
-    events.push_back(NoteOn{ .sample = 4800, .note = 57 });
+    events.push_back(NoteOn{ .sample = 4800, .note = kHighKey });
     events.push_back(ControlChange{ .sample = 9600, .controller = 64, .value = 0 });
     const auto take = EngineRig(heldTom()).play(24000, events);
     CHECK(probe::rms(probe::slice(take.left, 400.0, 100.0, kRate)) > 0.1f);
@@ -222,7 +240,7 @@ TEST_CASE("Lifting the pedal leaves a key that is still down alone", "[engine][n
 
 TEST_CASE("Resetting the controllers also lifts the pedal", "[engine][notes]") {
     EngineRig rig(heldTom());
-    (void)rig.play(4800, { NoteOn{ .note = 57 }, ControlChange{ .sample = 100, .controller = 64, .value = 127 }, NoteOff{ .sample = 200, .note = 57 } });
+    (void)rig.play(4800, { NoteOn{ .note = kHighKey }, ControlChange{ .sample = 100, .controller = 64, .value = 127 }, NoteOff{ .sample = 200, .note = kHighKey } });
     const auto reset = rig.play(4800, { ControlChange{ .controller = 121, .value = 0 } });
     CHECK(probe::peak(probe::slice(reset.left, 50.0, 50.0, kRate)) == 0.0f);
 }
@@ -231,7 +249,7 @@ TEST_CASE("Stopping every note also lifts the pedal", "[engine][notes]") {
     const auto levelAfter = [](int stopController) {
         EngineRig rig(heldTom());
         (void)rig.play(4800, { ControlChange{ .controller = 64, .value = 127 }, ControlChange{ .sample = 100, .controller = stopController, .value = 0 } });
-        const auto take = rig.play(9600, { NoteOn{ .note = 57 }, NoteOff{ .sample = 200, .note = 57 } });
+        const auto take = rig.play(9600, { NoteOn{ .note = kHighKey }, NoteOff{ .sample = 200, .note = kHighKey } });
         return probe::peak(probe::slice(take.left, 100.0, 100.0, kRate));
     };
     CHECK(levelAfter(120) == 0.0f);
@@ -240,12 +258,12 @@ TEST_CASE("Stopping every note also lifts the pedal", "[engine][notes]") {
 
 TEST_CASE("Auditions never take the voice of a held note", "[engine][notes]") {
     EngineRig rig(heldTom());
-    std::vector<InputEvent> events{ NoteOn{ .note = 57 } };
+    std::vector<InputEvent> events{ NoteOn{ .note = kHighKey } };
     constexpr int kAuditions = static_cast<int>(HitPool::kPolyphony) * HitPool::kMaxStrokes;
     std::ranges::transform(std::views::iota(1, kAuditions + 1), std::back_inserter(events),
                            [](int index) { return NoteOn{ .sample = 100 * index, .isAudition = true }; });
     const auto take = rig.play(48000, events);
-    CHECK(levelAt(take, kNote57Hz, 700.0) > 0.1f);
+    CHECK(levelAt(take, kHighHz, 700.0) > 0.1f);
 }
 
 TEST_CASE("Twenty-four overlapping held notes render cleanly without stealing", "[engine][notes]") {
@@ -253,16 +271,16 @@ TEST_CASE("Twenty-four overlapping held notes render cleanly without stealing", 
     EngineRig rig(heldTom());
     std::vector<InputEvent> events;
     std::ranges::transform(std::views::iota(0, static_cast<int>(HitPool::kPolyphony)), std::back_inserter(events),
-                           [](int index) { return NoteOn{ .sample = index, .note = kTomRoot + 2 * index }; });
+                           [](int index) { return NoteOn{ .sample = index, .note = kBaseKey + 2 * index }; });
     const auto take = rig.play(48000, events);
     CHECK(probe::allFinite(take.left));
     CHECK(probe::allFinite(take.right));
     CHECK(probe::peak(take.left) > 0.1f);
-    const double newestHz = trackedFrequencyHz(kTomRoot + 2 * (static_cast<int>(HitPool::kPolyphony) - 1), rig.settings);
+    const double newestHz = trackedFrequencyHz(kBaseKey + 2 * (static_cast<int>(HitPool::kPolyphony) - 1), rig.settings);
     const float newestLevel = levelAt(take, newestHz);
     CHECK(newestLevel > 0.01f);
     CHECK(std::ranges::all_of(std::views::iota(0, static_cast<int>(HitPool::kPolyphony)), [&](int index) {
-        return levelAt(take, trackedFrequencyHz(kTomRoot + 2 * index, rig.settings)) > newestLevel * 0.5f;
+        return levelAt(take, trackedFrequencyHz(kBaseKey + 2 * index, rig.settings)) > newestLevel * 0.5f;
     }));
 }
 
@@ -270,18 +288,18 @@ TEST_CASE("A twenty-fifth held note replaces the oldest", "[engine][notes]") {
     EngineRig rig(heldTom());
     std::vector<InputEvent> events;
     std::ranges::transform(std::views::iota(0, static_cast<int>(HitPool::kPolyphony)), std::back_inserter(events),
-                           [](int index) { return NoteOn{ .note = kTomRoot + 2 * index }; });
-    const int newestNote = kTomRoot + 2 * static_cast<int>(HitPool::kPolyphony);
+                           [](int index) { return NoteOn{ .note = kBaseKey + 2 * index }; });
+    const int newestNote = kBaseKey + 2 * static_cast<int>(HitPool::kPolyphony);
     events.push_back(NoteOn{ .sample = 10, .note = newestNote });
     const auto take = rig.play(48000, events);
     const float newestLevel = levelAt(take, trackedFrequencyHz(newestNote, rig.settings));
     CHECK(levelAt(take, kRootHz) < newestLevel * 0.1f);
-    CHECK(levelAt(take, trackedFrequencyHz(kTomRoot + 2, rig.settings)) > newestLevel * 0.5f);
+    CHECK(levelAt(take, trackedFrequencyHz(kBaseKey + 2, rig.settings)) > newestLevel * 0.5f);
 }
 
 TEST_CASE("All notes off releases held notes", "[engine][notes]") {
     EngineRig rig(heldTom());
-    (void)rig.play(4800, { NoteOn{ .note = 57 } });
+    (void)rig.play(4800, { NoteOn{ .note = kHighKey } });
     const auto released = rig.play(4800, { ControlChange{ .controller = 123, .value = 0 } });
     CHECK(probe::peak(probe::slice(released.left, 0.0, 10.0, kRate)) > 0.01f);
     CHECK(probe::peak(probe::slice(released.left, 50.0, 50.0, kRate)) == 0.0f);
@@ -289,19 +307,19 @@ TEST_CASE("All notes off releases held notes", "[engine][notes]") {
 
 TEST_CASE("All notes off fades a one-shot out", "[engine][notes]") {
     EngineRig rig(steadyTom());
-    (void)rig.play(4800, { NoteOn{ .note = 57 } });
+    (void)rig.play(4800, { NoteOn{ .note = kHighKey } });
     const auto faded = rig.play(4800, { ControlChange{ .controller = 123, .value = 0 } });
     CHECK(probe::peak(probe::slice(faded.left, 50.0, 50.0, kRate)) == 0.0f);
 }
 
 TEST_CASE("All sound off stops at once", "[engine][notes]") {
     EngineRig rig(heldTom());
-    (void)rig.play(4800, { NoteOn{ .note = 57 } });
+    (void)rig.play(4800, { NoteOn{ .note = kHighKey } });
     CHECK(probe::peak(rig.play(4800, { ControlChange{ .controller = 120, .value = 0 } }).left) == 0.0f);
 }
 
 TEST_CASE("CC 7 and CC 11 scale the output", "[engine][controllers]") {
-    const std::vector<InputEvent> hit{ NoteOn{ .note = 57 } };
+    const std::vector<InputEvent> hit{ NoteOn{ .note = kHighKey } };
     const float full = probe::rms(EngineRig(steadyTom()).play(24000, hit).left);
     EngineRig quieter(steadyTom());
     (void)quieter.play(4800, { ControlChange{ .controller = 7, .value = 64 }, ControlChange{ .controller = 11, .value = 64 } });
@@ -309,7 +327,7 @@ TEST_CASE("CC 7 and CC 11 scale the output", "[engine][controllers]") {
 }
 
 TEST_CASE("The MIDI level settings scale the output", "[engine][controllers]") {
-    const std::vector<InputEvent> hit{ NoteOn{ .note = 57 } };
+    const std::vector<InputEvent> hit{ NoteOn{ .note = kHighKey } };
     auto settings = steadyTom();
     const float full = probe::rms(EngineRig(settings).play(24000, hit).left);
     settings.midiVolume = 0.5f;
@@ -338,12 +356,12 @@ TEST_CASE("The MIDI brightness setting darkens the output", "[engine][controller
 TEST_CASE("Resetting the controllers centres the pitch bend", "[engine][controllers]") {
     EngineRig rig(steadyTom());
     (void)rig.play(4800, { PitchBend{ .semitones = 12.0f } });
-    const auto take = rig.play(48000, { ControlChange{ .controller = 121, .value = 0 }, NoteOn{ .note = kTomRoot } });
+    const auto take = rig.play(48000, { ControlChange{ .controller = 121, .value = 0 }, NoteOn{ .note = kBaseKey } });
     CHECK_THAT(latePitch(take), WithinRel(kRootHz, 0.002));
 }
 
 TEST_CASE("Resetting the controllers brings back the full level and forward hits", "[engine][controllers]") {
-    const std::vector<InputEvent> hit{ NoteOn{ .note = 57 } };
+    const std::vector<InputEvent> hit{ NoteOn{ .note = kHighKey } };
     EngineRig rig(steadyTom());
     const float full = probe::rms(rig.play(48000, hit).left);
     (void)rig.play(480, { ControlChange{ .controller = 7, .value = 0 }, ControlChange{ .controller = 11, .value = 0 },
@@ -356,8 +374,8 @@ TEST_CASE("An assigned controller loses its fixed role", "[engine][controllers]"
     const auto levelAfter = [](int controller, int value) {
         auto settings = steadyTom();
         settings.assignedControllers.set(static_cast<size_t>(controller));
-        const std::vector<InputEvent> events{ ControlChange{ .controller = controller, .value = value }, NoteOn{ .note = 57 } };
-        return levelAt(EngineRig(settings).play(24000, events), kNote57Hz);
+        const std::vector<InputEvent> events{ ControlChange{ .controller = controller, .value = value }, NoteOn{ .note = kHighKey } };
+        return levelAt(EngineRig(settings).play(24000, events), kHighHz);
     };
     const float plain = levelAfter(1, 0);
     CHECK(levelAfter(7, 0) == plain);
@@ -369,16 +387,16 @@ TEST_CASE("An assigned controller loses its fixed role", "[engine][controllers]"
 TEST_CASE("A pedal that is assigned to a control holds no notes", "[engine][controllers]") {
     auto settings = heldTom();
     settings.assignedControllers.set(64);
-    const auto take = EngineRig(settings).play(9600, { NoteOn{ .note = 57 }, ControlChange{ .sample = 100, .controller = 64, .value = 127 },
-                                                       NoteOff{ .sample = 200, .note = 57 } });
+    const auto take = EngineRig(settings).play(9600, { NoteOn{ .note = kHighKey }, ControlChange{ .sample = 100, .controller = 64, .value = 127 },
+                                                       NoteOff{ .sample = 200, .note = kHighKey } });
     CHECK(probe::peak(probe::slice(take.left, 100.0, 100.0, kRate)) == 0.0f);
 }
 
 TEST_CASE("A pedal that is assigned while it is down still lifts", "[engine][controllers]") {
     EngineRig rig(heldTom());
-    (void)rig.play(4800, { ControlChange{ .controller = 64, .value = 127 }, NoteOn{ .note = 57 } });
+    (void)rig.play(4800, { ControlChange{ .controller = 64, .value = 127 }, NoteOn{ .note = kHighKey } });
     rig.settings.assignedControllers.set(64);
-    const auto take = rig.play(9600, { ControlChange{ .controller = 64, .value = 0 }, NoteOff{ .sample = 100, .note = 57 } });
+    const auto take = rig.play(9600, { ControlChange{ .controller = 64, .value = 0 }, NoteOff{ .sample = 100, .note = kHighKey } });
     CHECK(probe::peak(probe::slice(take.left, 100.0, 100.0, kRate)) == 0.0f);
 }
 
@@ -387,7 +405,7 @@ TEST_CASE("An assigned controller changes the settings at its sample", "[engine]
     settings.assignedControllers.set(7);
     EngineRig rig(settings);
     const ControllerHook mute{ nullptr, [](void*, int, int, EngineSettings& live) noexcept { live.layers[0].level = 0.0f; } };
-    const auto take = rig.play(24000, { NoteOn{ .note = 57 }, ControlChange{ .sample = 12000, .controller = 7, .value = 127 } }, 24000, mute);
+    const auto take = rig.play(24000, { NoteOn{ .note = kHighKey }, ControlChange{ .sample = 12000, .controller = 7, .value = 127 } }, 24000, mute);
     CHECK(probe::peak(probe::slice(take.left, 0.0, 200.0, kRate)) > 0.3f);
     CHECK(probe::peak(probe::slice(take.left, 350.0, 100.0, kRate)) < 0.001f);
 }
@@ -402,12 +420,12 @@ TEST_CASE("Velocity moves only the layers with velocity depth", "[engine][touch]
 }
 
 TEST_CASE("Pressure raises only the layers with pressure depth", "[engine][touch]") {
-    const std::vector<InputEvent> events{ NoteOn{ .note = 57 }, Pressure{ .sample = 4800, .amount = 1.0f } };
+    const std::vector<InputEvent> events{ NoteOn{ .note = kHighKey }, Pressure{ .sample = 4800, .amount = 1.0f } };
     auto settings = heldTom();
     settings.effects.limiterEnabled = false;
-    const float plain = levelAt(EngineRig(settings).play(48000, events), kNote57Hz);
+    const float plain = levelAt(EngineRig(settings).play(48000, events), kHighHz);
     settings.layers[kBodyLayer].pressureDepth = 1.0f;
-    CHECK_THAT(levelAt(EngineRig(settings).play(48000, events), kNote57Hz) / plain, WithinAbs(2.0, 0.02));
+    CHECK_THAT(levelAt(EngineRig(settings).play(48000, events), kHighHz) / plain, WithinAbs(2.0, 0.02));
 }
 
 TEST_CASE("Key pressure reaches only its own key and channel", "[engine][touch]") {
@@ -415,19 +433,19 @@ TEST_CASE("Key pressure reaches only its own key and channel", "[engine][touch]"
     settings.effects.limiterEnabled = false;
     settings.layers[kBodyLayer].pressureDepth = 1.0f;
     const auto levelWith = [&settings](const Pressure& pressure) {
-        return levelAt(EngineRig(settings).play(24000, { NoteOn{ .note = 57 }, pressure }), kNote57Hz);
+        return levelAt(EngineRig(settings).play(24000, { NoteOn{ .note = kHighKey }, pressure }), kHighHz);
     };
-    const float plain = levelWith({ .sample = 4800, .note = 57, .amount = 0.0f });
-    CHECK(levelWith({ .sample = 4800, .note = 57, .amount = 1.0f }) > plain * 1.9f);
-    CHECK(levelWith({ .sample = 4800, .note = 64, .amount = 1.0f }) == plain);
-    CHECK(levelWith({ .sample = 4800, .note = 57, .channel = 2, .amount = 1.0f }) == plain);
+    const float plain = levelWith({ .sample = 4800, .note = kHighKey, .amount = 0.0f });
+    CHECK(levelWith({ .sample = 4800, .note = kHighKey, .amount = 1.0f }) > plain * 1.9f);
+    CHECK(levelWith({ .sample = 4800, .note = kHigherKey, .amount = 1.0f }) == plain);
+    CHECK(levelWith({ .sample = 4800, .note = kHighKey, .channel = 2, .amount = 1.0f }) == plain);
 }
 
 TEST_CASE("Pressure fades in", "[engine][touch]") {
     auto settings = heldTom();
     settings.zeroLatency = true;
     settings.effects.limiterEnabled = false;
-    const std::vector<InputEvent> events{ NoteOn{ .note = 57 }, Pressure{ .sample = 4800, .amount = 1.0f } };
+    const std::vector<InputEvent> events{ NoteOn{ .note = kHighKey }, Pressure{ .sample = 4800, .amount = 1.0f } };
     const auto firstMs = [&settings, &events] { return probe::rms(probe::slice(EngineRig(settings).play(9600, events).left, 100.0, 1.0, kRate)); };
     const float plain = firstMs();
     settings.layers[kBodyLayer].pressureDepth = 1.0f;
@@ -438,16 +456,16 @@ TEST_CASE("A new note starts without the pressure of earlier notes", "[engine][t
     auto settings = heldTom();
     settings.effects.limiterEnabled = false;
     settings.layers[kBodyLayer].pressureDepth = 1.0f;
-    const std::vector<InputEvent> note{ NoteOn{ .note = 57 } };
+    const std::vector<InputEvent> note{ NoteOn{ .note = kHighKey } };
     EngineRig rig(settings);
     // More notes than voices, so that the last one gets a used voice.
     constexpr int kNotes = static_cast<int>(HitPool::kPolyphony) * HitPool::kMaxStrokes + 1;
     std::vector<InputEvent> pressed;
     std::ranges::for_each(std::views::iota(0, kNotes), [&pressed](int index) {
-        pressed.insert(pressed.end(), { NoteOn{ .sample = 100 * index, .note = 57 }, Pressure{ .sample = 100 * index + 1, .amount = 1.0f } });
+        pressed.insert(pressed.end(), { NoteOn{ .sample = 100 * index, .note = kHighKey }, Pressure{ .sample = 100 * index + 1, .amount = 1.0f } });
     });
     (void)rig.play(100 * kNotes, pressed);
-    CHECK_THAT(levelAt(rig.play(24000, note), kNote57Hz), WithinRel(levelAt(EngineRig(settings).play(24000, note), kNote57Hz), 0.01f));
+    CHECK_THAT(levelAt(rig.play(24000, note), kHighHz), WithinRel(levelAt(EngineRig(settings).play(24000, note), kHighHz), 0.01f));
 }
 
 TEST_CASE("A flam starts at the note and the main stroke follows the last grace stroke", "[engine][flam]") {
@@ -467,7 +485,7 @@ TEST_CASE("Flam decay sets the length of the grace strokes", "[engine][flam]") {
         auto settings = steadyTom();
         settings.zeroLatency = true;
         settings.flam = { .strokes = 2, .spreadMs = 40.0f, .decayMs = decayMs, .jitter = 0.0f };
-        return probe::rms(probe::slice(EngineRig(settings).play(9600, { NoteOn{ .note = 57 } }).left, 20.0, 18.0, kRate));
+        return probe::rms(probe::slice(EngineRig(settings).play(9600, { NoteOn{ .note = kHighKey } }).left, 20.0, 18.0, kRate));
     };
     CHECK(levelBeforeNextStroke(20.0f) > levelBeforeNextStroke(4.0f) * 4.0f);
 }
@@ -538,10 +556,10 @@ TEST_CASE("The layer outputs line up with the main output", "[engine][layers]") 
 
 TEST_CASE("The layer high-pass removes the low end", "[engine][layers]") {
     auto settings = steadyTom();
-    const float open = levelAt(EngineRig(settings).play(24000, { NoteOn{ .note = kTomRoot } }), kRootHz);
+    const float open = levelAt(EngineRig(settings).play(24000, { NoteOn{ .note = kBaseKey } }), kRootHz);
     settings.layers[kBodyLayer].highPassHz = 1100.0f;
     // A 12 dB per octave filter is 40 dB down one decade below its cutoff.
-    CHECK_THAT(probe::decibels(levelAt(EngineRig(settings).play(24000, { NoteOn{ .note = kTomRoot } }), kRootHz) / open), WithinAbs(-40.0, 1.0));
+    CHECK_THAT(probe::decibels(levelAt(EngineRig(settings).play(24000, { NoteOn{ .note = kBaseKey } }), kRootHz) / open), WithinAbs(-40.0, 1.0));
 }
 
 TEST_CASE("The layer low-pass darkens the wires", "[engine][layers]") {
@@ -553,7 +571,7 @@ TEST_CASE("The layer low-pass darkens the wires", "[engine][layers]") {
 
 TEST_CASE("A layer filter glides to its new frequency", "[engine][layers]") {
     EngineRig rig(steadyTom());
-    const auto before = rig.play(4800, { NoteOn{ .note = 57 } });
+    const auto before = rig.play(4800, { NoteOn{ .note = kHighKey } });
     rig.settings.layers[kBodyLayer].lowPassHz = 40.0f;
     const auto after = rig.play(24000);
     CHECK(probe::rms(probe::slice(after.left, 0.0, 5.0, kRate)) > probe::rms(probe::slice(before.left, 95.0, 5.0, kRate)) * 0.8f);
@@ -565,7 +583,7 @@ TEST_CASE("Beat End turns a hit into a swell that ends on the beat", "[engine][r
     settings.zeroLatency = true;
     settings.voice.bodyDecayMs = 400.0f;
     settings.effects.reverseMode = ReverseSyncMode::beatEnd;
-    const auto take = EngineRig(settings).play(kBeatSamples + 4800, { NoteOn{ .note = kTomRoot } });
+    const auto take = EngineRig(settings).play(kBeatSamples + 4800, { NoteOn{ .note = kBaseKey } });
     CHECK(probe::rms(probe::slice(take.left, 440.0, 50.0, kRate)) > probe::rms(probe::slice(take.left, 150.0, 50.0, kRate)) * 2.0f);
     CHECK(probe::peak(probe::slice(take.left, 500.5, 90.0, kRate)) == 0.0f);
 }
@@ -598,8 +616,8 @@ TEST_CASE("A forward hit leaves a running swell alone", "[engine][reverse]") {
 TEST_CASE("A new swell takes over from a running one", "[engine][reverse]") {
     auto settings = steadyTom();
     settings.effects.reverseMode = ReverseSyncMode::beatEnd;
-    const auto take = EngineRig(settings).play(kBeatSamples, { NoteOn{ .note = 57 }, NoteOn{ .sample = 4800, .note = 64 } });
-    CHECK(levelAt(take, kNote57Hz) < levelAt(take, kNote64Hz) * 0.05f);
+    const auto take = EngineRig(settings).play(kBeatSamples, { NoteOn{ .note = kHighKey }, NoteOn{ .sample = 4800, .note = kHigherKey } });
+    CHECK(levelAt(take, kHighHz) < levelAt(take, kHigherHz) * 0.05f);
 }
 
 TEST_CASE("While the host is stopped a swell lasts one whole step", "[engine][reverse]") {
@@ -811,7 +829,7 @@ TEST_CASE("Broken input cannot break the output", "[engine][output]") {
 
 TEST_CASE("The tail counts down to zero", "[engine][output]") {
     EngineRig rig(steadyTom());
-    (void)rig.play(4800, { NoteOn{ .note = 57 } });
+    (void)rig.play(4800, { NoteOn{ .note = kHighKey } });
     CHECK_THAT(rig.engine.remainingTailSeconds(), WithinAbs(0.8, 0.05));
     (void)rig.play(48000);
     CHECK(rig.engine.remainingTailSeconds() == 0.0);
@@ -819,8 +837,8 @@ TEST_CASE("The tail counts down to zero", "[engine][output]") {
 
 TEST_CASE("A rendered hit is the engine output without the limiter delay", "[engine][render]") {
     const auto settings = steadyTom();
-    const auto take = EngineRig(settings).play(48000, { NoteOn{ .note = 57, .velocity = 0.7f } });
-    const auto hit = renderHit(settings, kFromBeatZero, { .note = 57, .velocity = 0.7f }, kRate);
+    const auto take = EngineRig(settings).play(48000, { NoteOn{ .note = kHighKey, .velocity = 0.7f } });
+    const auto hit = renderHit(settings, kFromBeatZero, { .note = kHighKey, .velocity = 0.7f }, kRate);
     REQUIRE(hit[0].size() > 24000);
     REQUIRE(hit[0].size() < take.left.size() - SmackEngine::kLatencySamples);
     CHECK(std::ranges::equal(hit[0], std::span(take.left).subspan(SmackEngine::kLatencySamples, hit[0].size())));

@@ -27,7 +27,7 @@ public:
 
     // The factory program of a Program Change since the last call.
     [[nodiscard]] std::optional<int> takeProgram() noexcept;
-    // Empty after an audition, which plays the root note.
+    // Empty after an audition, which plays the base key.
     [[nodiscard]] std::optional<int> lastNote() const noexcept;
     [[nodiscard]] float lastVelocity() const noexcept { return lastVelocity_.load(); }
 

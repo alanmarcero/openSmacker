@@ -174,17 +174,17 @@ TEST_CASE("Off opens a filter all the way", "[parameters]") {
 }
 
 TEST_CASE("Root reads note names, flats and MIDI note numbers", "[parameters]") {
-    CHECK(typed(params::kRootNote, "A3") == 57.0f);
-    CHECK(typed(params::kRootNote, "Bb2") == 46.0f);
-    CHECK(typed(params::kRootNote, "c#4") == 61.0f);
+    CHECK(typed(params::kRootNote, "A2") == 57.0f);
+    CHECK(typed(params::kRootNote, "Bb1") == 46.0f);
+    CHECK(typed(params::kRootNote, "c#3") == 61.0f);
     CHECK(typed(params::kRootNote, "60") == 60.0f);
 }
 
 TEST_CASE("An EQ frequency reads note names, flats and Hz", "[parameters][eq]") {
-    CHECK_THAT(typed(params::kEqLowFreq, "G#1"), WithinAbs(51.91, 0.01));
-    CHECK_THAT(typed(params::kEqLowFreq, "Cb2"), WithinAbs(61.74, 0.01));
-    CHECK_THAT(typed(params::kEqLowFreq, "B#1"), WithinAbs(65.41, 0.01));
-    CHECK_THAT(typed(params::kEqLowFreq, "BB1"), WithinAbs(58.27, 0.01));
+    CHECK_THAT(typed(params::kEqLowFreq, "G#0"), WithinAbs(51.91, 0.01));
+    CHECK_THAT(typed(params::kEqLowFreq, "Cb1"), WithinAbs(61.74, 0.01));
+    CHECK_THAT(typed(params::kEqLowFreq, "B#0"), WithinAbs(65.41, 0.01));
+    CHECK_THAT(typed(params::kEqLowFreq, "BB0"), WithinAbs(58.27, 0.01));
     CHECK_THAT(typed(params::kEqLowFreq, "60 Hz"), WithinAbs(61.74, 0.01));
 }
 
@@ -410,9 +410,9 @@ TEST_CASE("The values of an EQ frequency are its 25 notes", "[routing][menu][eq]
     RoutingRig rig;
     const auto values = valuesInMenu(rig, params::kEqLowFreq);
     REQUIRE(values.size() == 25);
-    CHECK(values.front() == "A0");
-    CHECK(values[1] == "A#0");
-    CHECK(values.back() == "A2");
+    CHECK(values.front() == "A-1");
+    CHECK(values[1] == "A#-1");
+    CHECK(values.back() == "A1");
 }
 
 TEST_CASE("Every parameter takes a lock and a controller and keeps both in the project", "[routing][state]") {

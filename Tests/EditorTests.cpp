@@ -617,13 +617,13 @@ TEST_CASE("The ring of an EQ band steps through notes and leaves the gain alone"
     ring.setValue(0.0, juce::sendNotificationSync);
     ring.keyPressed(juce::KeyPress(juce::KeyPress::upKey));
     rig.editor.refresh();
-    CHECK(rig.widget<juce::Label>(params::kEqLowFreq).getText() == "A#0");
+    CHECK(rig.widget<juce::Label>(params::kEqLowFreq).getText() == "A#-1");
     CHECK(rig.value(params::kEqLowDb) == gain);
 }
 
 TEST_CASE("The values of an EQ band can be typed", "[plugin][gui][eq]") {
     EditorRig rig;
-    rig.widget<juce::Label>(params::kEqLowFreq).setText("G#1", juce::sendNotificationSync);
+    rig.widget<juce::Label>(params::kEqLowFreq).setText("G#0", juce::sendNotificationSync);
     CHECK_THAT(rig.value(params::kEqLowFreq), WithinAbs(51.91, 0.01));
     rig.widget<juce::Label>(params::kEqLowDb).setText("-4.5", juce::sendNotificationSync);
     CHECK_THAT(rig.value(params::kEqLowDb), WithinAbs(-4.5, 0.001));
@@ -847,14 +847,14 @@ TEST_CASE("The waveform draws the hit again after a change", "[plugin][gui][wave
     CHECK(changesFrom(before));
 }
 
-TEST_CASE("The note readout follows the last note and the tracking", "[plugin][gui][waveform]") {
+TEST_CASE("The note readout shows C3 at Root, then follows the last note and the tracking", "[plugin][gui][waveform]") {
     EditorRig rig;
     rig.show(params::kRootNote, 57.0f);
-    CHECK(rig.find<juce::Label>("noteName").getText() == "A3");
+    CHECK(rig.find<juce::Label>("noteName").getText() == "C3");
     CHECK(rig.find<juce::Label>("noteHz").getText() == "220 Hz");
-    rig.play(64, { { noteOn(69) } });
+    rig.play(64, { { noteOn(72) } });
     rig.editor.refresh();
-    CHECK(rig.find<juce::Label>("noteName").getText() == "A4");
+    CHECK(rig.find<juce::Label>("noteName").getText() == "C4");
     CHECK(rig.find<juce::Label>("noteHz").getText() == "440 Hz");
     rig.show(params::kKeyTracking, 0.0f);
     CHECK(rig.find<juce::Label>("noteHz").getText() == "220 Hz");
@@ -912,9 +912,9 @@ TEST_CASE("Audition names its note and plays it", "[plugin][gui]") {
     EditorRig rig;
     auto& audition = rig.widget<juce::Button>("audition");
     rig.show(params::kRootNote, 57.0f);
-    CHECK(audition.getButtonText() == "Audition A3");
+    CHECK(audition.getButtonText() == "Audition A2");
     rig.show(params::kRootNote, 60.0f);
-    CHECK(audition.getButtonText() == "Audition C4");
+    CHECK(audition.getButtonText() == "Audition C3");
     CHECK(rig.play(512).getMagnitude(0, 512) == 0.0f);
     rig.press("audition");
     CHECK(rig.play(512).getMagnitude(0, 512) > 0.05f);
@@ -1327,16 +1327,16 @@ TEST_CASE("Every parameter round-trips formatted text, parses plain zero, and ig
     CHECK(textAfterParse(opensmacker::params::kOutput, "-6") == "-6.0 dB");
     CHECK(textAfterParse(opensmacker::params::kEqLowDb, "0") == "0.0 dB");
     CHECK(textAfterParse(opensmacker::params::kCeiling, "0") == "0.0 dB");
-    CHECK(textAfterParse(opensmacker::params::kRootNote, "C4") == "C4");
-    CHECK(textAfterParse(opensmacker::params::kRootNote, "Cb4") == "B3");
-    CHECK(textAfterParse(opensmacker::params::kRootNote, "60") == "C4");
+    CHECK(textAfterParse(opensmacker::params::kRootNote, "C3") == "C3");
+    CHECK(textAfterParse(opensmacker::params::kRootNote, "Cb3") == "B2");
+    CHECK(textAfterParse(opensmacker::params::kRootNote, "60") == "C3");
     CHECK(textAfterParse(opensmacker::params::kBodyLevel, "50%") == "50%");
     CHECK(textAfterParse(opensmacker::params::kDistTone, "0") == "0%");
     CHECK(textAfterParse(opensmacker::params::kBodyHighPass, "Off") == "Off");
     CHECK(textAfterParse(opensmacker::params::kBodyLowPass, "Off") == "Off");
     CHECK(textAfterParse(opensmacker::params::kClickHz, "1.5 kHz") == "1.50 kHz");
-    CHECK(textAfterParse(opensmacker::params::kEqLowFreq, "Cb2") == "B1");
-    CHECK(textAfterParse(opensmacker::params::kEqLowFreq, "100 Hz") == "G2");
+    CHECK(textAfterParse(opensmacker::params::kEqLowFreq, "Cb1") == "B0");
+    CHECK(textAfterParse(opensmacker::params::kEqLowFreq, "100 Hz") == "G1");
 
     rig.press(opensmacker::params::kMonoMode);
     REQUIRE(rig.value(opensmacker::params::kMonoMode) == 1.0f);

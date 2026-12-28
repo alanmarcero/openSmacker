@@ -11,19 +11,22 @@
 
 namespace suite::eq {
 
-inline constexpr int kLowMinMidi = 21;    // A0
-inline constexpr int kLowMaxMidi = 45;    // A2
-inline constexpr int kMidMinMidi = 57;    // A3
-inline constexpr int kMidMaxMidi = 81;    // A5
-inline constexpr int kHighMinMidi = 93;   // A6
-inline constexpr int kHighMaxMidi = 117;  // A8
+// Note names follow the hosts that call MIDI note 60 "C3".
+inline constexpr int kMiddleCOctave = 3;
+
+inline constexpr int kLowMinMidi = 21;    // A-1
+inline constexpr int kLowMaxMidi = 45;    // A1
+inline constexpr int kMidMinMidi = 57;    // A2
+inline constexpr int kMidMaxMidi = 81;    // A4
+inline constexpr int kHighMinMidi = 93;   // A5
+inline constexpr int kHighMaxMidi = 117;  // A7
 
 inline constexpr const char* kLowTip =
-    "Low shelf. The inner dial sets gain; the outer ring steps chromatic notes from A0 to A2 (double-click the Note pill to type, e.g. G#1, or right-click it to pick a note).";
+    "Low shelf. The inner dial sets gain; the outer ring steps chromatic notes from A-1 to A1 (double-click the Note pill to type, e.g. G#0, or right-click it to pick a note).";
 inline constexpr const char* kMidTip =
-    "Mid bell. The inner dial sets gain; the outer ring steps chromatic notes from A3 to A5. Right-click the Note pill to pick a note.";
+    "Mid bell. The inner dial sets gain; the outer ring steps chromatic notes from A2 to A4. Right-click the Note pill to pick a note.";
 inline constexpr const char* kHighTip =
-    "High shelf. The inner dial sets gain; the outer ring steps chromatic notes from A6 to A8. Right-click the Note pill to pick a note.";
+    "High shelf. The inner dial sets gain; the outer ring steps chromatic notes from A5 to A7. Right-click the Note pill to pick a note.";
 inline constexpr const char* kKeyTrackingTip =
     "Scales pitch with the played MIDI note. 0 keeps the root pitch. 1 follows the note.";
 
@@ -43,7 +46,7 @@ inline juce::String formatNote(float hz, int minMidi, int maxMidi) {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
     };
     const int midi = nearestMidi(hz, minMidi, maxMidi);
-    const int octave = midi / 12 - 1;
+    const int octave = midi / 12 + kMiddleCOctave - 5;
     return juce::String(kNames[static_cast<size_t>(midi % 12)]) + juce::String(octave);
 }
 
@@ -80,7 +83,7 @@ inline std::optional<int> parseNoteMidi(const juce::String& text) {
     const auto digits = octaveText.startsWithChar('-') ? octaveText.substring(1) : octaveText;
     if (digits.isEmpty() || !digits.containsOnly("0123456789")) return std::nullopt;
     const int octave = octaveText.getIntValue();
-    return (octave + 1) * 12 + basePc + alter;
+    return (octave + 5 - kMiddleCOctave) * 12 + basePc + alter;
 }
 
 inline std::pair<int, int> bandLimits(const juce::String& freqParamId) noexcept {

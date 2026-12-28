@@ -45,6 +45,8 @@ Higher partials fade sooner, and `Ring` stretches them. A harder hit raises them
 
 ## Notes and envelopes
 
+C3 (MIDI note 60) plays the pitch of `Root`. Other keys move the pitch by their distance from C3 in semitones, times `Tracking`.
+
 `Body decay` and `Wire decay` are the times until those layers are silent, and the curves set how early they drop. A new hit stops the one before it with a short fade.
 
 With `Hold MIDI notes`, the MIDI envelope takes the place of both decays while a key is down. Up to 24 notes sound together, and a twenty-fifth note replaces the oldest. These hits always play as one-shots: `Audition`, rolls, frozen hits, reverse swells, and the strokes of a flam before the full hit.
@@ -61,10 +63,10 @@ A flam starts on the note. The full hit follows after `Spacing` times the number
 
 ## Freeze
 
-`Freeze` renders the three layers at `Root` and stores them in the project. Every key then plays that recording at the same pitch. Velocity, pressure, layer levels, filters, flams, and effects still work.
+`Freeze` renders the three layers at the pitch of `Root` and stores them in the project. Every key then plays that recording at the same pitch. Velocity, pressure, layer levels, filters, flams, and effects still work.
 
 ## Checks
 
-The tests play all 56 presets at their `Root` with velocity 110 at 48 kHz. They check the peak level, the length, the DC offset, how much the limiter does, and that toms and bells sound at `Root`. No two presets of one drum may sound alike on the same key. Factory peaks are between -7 and -1.3 dBFS.
+The tests play all 56 presets on C3 (MIDI note 60), where each plays its `Root`, with velocity 110 at 48 kHz. They check the peak level, the length, the DC offset, how much the limiter does, that toms and bells sound at `Root`, and that C3 sounds the same as `Audition`. No two presets of one drum may sound alike at the same pitch. Factory peaks are between -7 and -1.3 dBFS.
 
 Other tests check the pitch, envelopes, and aliasing of the voice and the drive, that the output does not depend on the block size, and that projects saved with version 2.9.0 load.

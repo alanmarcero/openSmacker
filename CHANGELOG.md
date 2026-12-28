@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.1.0
+
+- C3 (MIDI note 60) now plays each preset's own pitch. Before, a preset sounded as designed only on its `Root` key, which is anywhere from E1 to D5, so C3 played most presets higher or lower than designed. Other keys move the pitch by their distance from C3, times `Tracking`.
+- `Root` keeps its value in presets and projects, and now sets the pitch of C3. `Audition`, rolls and `Freeze` sound as before.
+- Note names follow the hosts that call MIDI note 60 "C3": `Root`, the note readout, the exported file names and the EQ notes read one octave lower than before. Typed names use the same octaves.
+
 ## v3.0.4
 
 - Moved the plugin version label from the top-left header to the bottom-right corner of the hover info bar.

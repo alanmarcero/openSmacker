@@ -44,7 +44,7 @@ float parseMs(const juce::String& text) {
     return isSeconds ? number * 1000.0f : number;
 }
 
-// C4 is note 60. A plain number is a MIDI note.
+// C3 is note 60. A plain number is a MIDI note.
 float parseNote(const juce::String& text) {
     if (const auto midi = suite::eq::parseNoteMidi(text)) return static_cast<float>(*midi);
     return text.trim().getFloatValue();
@@ -285,7 +285,7 @@ double beatsPerBarForSignature(int index) noexcept {
     return 4.0 * beats / unit;
 }
 
-juce::String noteName(int midiNote) { return juce::MidiMessage::getMidiNoteName(midiNote, true, true, 4); }
+juce::String noteName(int midiNote) { return juce::MidiMessage::getMidiNoteName(midiNote, true, true, suite::eq::kMiddleCOctave); }
 
 juce::String formatHz(float hz) {
     if (std::round(hz) >= 1000.0f) return juce::String(hz / 1000.0f, 2) + " kHz";

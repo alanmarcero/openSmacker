@@ -52,15 +52,15 @@ struct Take {
     double rootHz = 0.0;
     float limiterDb = 0.0f;
     std::vector<float> left, right;
-    // The same drum on A3, where its pitch says nothing about which preset it is.
+    // The same drum tuned to A2, where its pitch says nothing about which preset it is.
     std::vector<float> onSameKey;
 };
 
-[[nodiscard]] std::pair<std::vector<float>, std::vector<float>> play(const core::EngineSettings& settings, int note) {
+[[nodiscard]] std::pair<std::vector<float>, std::vector<float>> play(const core::EngineSettings& settings, int note, bool isAudition = false) {
     core::SmackEngine engine;
     engine.prepare(kRate);
     std::vector<float> left(static_cast<size_t>(1.5 * kRate)), right(left.size());
-    const std::array<core::InputEvent, 1> hit{ core::NoteOn{ .sample = 0, .note = note, .velocity = kPlayedVelocity } };
+    const std::array<core::InputEvent, 1> hit{ core::NoteOn{ .sample = 0, .note = note, .velocity = kPlayedVelocity, .isAudition = isAudition } };
     engine.process(settings, {}, hit, { left, right });
     return { left, right };
 }
@@ -73,11 +73,13 @@ struct Take {
             ParameterRig rig;
             presets::apply(preset, rig.state, kNothingProtected);
             auto settings = engineSettings(rig.state);
-            auto [left, right] = play(settings, settings.rootNote);
-            auto onSameKey = play(settings, 57).first;
+            auto [left, right] = play(settings, core::kBaseKey);
+            auto sameRoot = settings;
+            sameRoot.rootNote = 57;
+            auto onSameKey = play(sameRoot, core::kBaseKey).first;
             settings.effects.limiterEnabled = false;
-            const auto [openLeft, openRight] = play(settings, settings.rootNote);
-            return Take{ .name = preset.name, .drum = settings.voice.mode, .rootHz = core::trackedFrequencyHz(settings.rootNote, settings),
+            const auto [openLeft, openRight] = play(settings, core::kBaseKey);
+            return Take{ .name = preset.name, .drum = settings.voice.mode, .rootHz = core::trackedFrequencyHz(core::kBaseKey, settings),
                          .limiterDb = probe::decibels(std::max(probe::peak(openLeft), probe::peak(openRight)) / std::max(probe::peak(left), probe::peak(right))),
                          .left = std::move(left), .right = std::move(right), .onSameKey = std::move(onSameKey) };
         });
@@ -193,6 +195,22 @@ TEST_CASE("A protected parameter keeps its value when a preset loads", "[presets
     presets::apply(presets::factoryPresets().front(), rig.state, [](const juce::String& id) { return id == params::kBodyDecay; });
     CHECK(hostValues(rig).at(params::kBodyDecay) == before.at(params::kBodyDecay));
     CHECK(hostValues(rig).at(params::kWireDecay) != before.at(params::kWireDecay));
+}
+
+TEST_CASE("Every preset plays its Root at C3, as Audition does, and other keys move from C3", "[presets]") {
+    juce::StringArray wrong;
+    std::ranges::for_each(presets::factoryPresets(), [&wrong](const presets::FactoryPreset& preset) {
+        ParameterRig rig;
+        presets::apply(preset, rig.state, kNothingProtected);
+        const auto settings = engineSettings(rig.state);
+        const double rootHz = 440.0 * std::exp2((settings.rootNote - 69) / 12.0);
+        const auto isNear = [](double hz, double expected) { return std::abs(hz / expected - 1.0) < 1.0e-9; };
+        const bool isTuned = isNear(core::trackedFrequencyHz(core::kBaseKey, settings), rootHz)
+            && isNear(core::trackedFrequencyHz(core::kBaseKey - 12, settings), rootHz / 2.0)
+            && isNear(core::trackedFrequencyHz(core::kBaseKey + 5, settings), rootHz * std::exp2(5.0 / 12.0));
+        if (!isTuned || play(settings, core::kBaseKey) != play(settings, core::kBaseKey, true)) wrong.add(preset.name);
+    });
+    CHECK(wrong.joinIntoString(", ") == "");
 }
 
 TEST_CASE("Presets play at one comfortable level", "[presets][audio]") {

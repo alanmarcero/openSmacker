@@ -218,7 +218,7 @@ void OpenSmackerProcessor::updateFrozenHit() {
         // Zero before the host prepares the plugin.
         const double sessionRate = getSampleRate();
         next.attachment = std::make_shared<const core::FrozenHit>(core::renderStems(
-            settings.voice, { .noteHz = core::trackedFrequencyHz(settings.rootNote, settings) }, sessionRate > 0.0 ? sessionRate : 48000.0));
+            settings.voice, { .noteHz = core::trackedFrequencyHz(core::kBaseKey, settings) }, sessionRate > 0.0 ? sessionRate : 48000.0));
     }
     setContext(next);
 }
@@ -485,11 +485,10 @@ std::array<std::vector<float>, 2> CurrentHit::render() const {
 
 CurrentHit OpenSmackerProcessor::currentHit() const {
     const auto stems = std::static_pointer_cast<const core::FrozenHit>(context().attachment);
-    const int root = static_cast<int>(routing_.displayValue(params::kRootNote));
     return { .stems = stems,
              .settings = engineSettings(extendedSettings().rt, stems.get()),
              .transport = { .bpm = bpm_.load(), .ppq = 0.0, .beatsPerBar = beatsPerBar_.load(), .isPlaying = true },
-             .strike = { .note = midiInput_.lastNote().value_or(root), .velocity = midiInput_.lastVelocity() } };
+             .strike = { .note = midiInput_.lastNote().value_or(core::kBaseKey), .velocity = midiInput_.lastVelocity() } };
 }
 
 juce::File OpenSmackerProcessor::renderHitToTemporaryWav() const {

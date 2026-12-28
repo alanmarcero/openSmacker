@@ -12,12 +12,15 @@
 
 namespace opensmacker::core {
 
+// The key that plays Root's pitch, and that Tracking counts from. It is C3 in hosts that call middle C "C3".
+inline constexpr int kBaseKey = 60;
+
 struct NoteOn {
     int sample = 0;
-    int note = 57;
+    int note = kBaseKey;
     float velocity = 1.0f;
     int channel = 1;
-    // Plays the root note once, even in Hold mode.
+    // Plays the base key once, even in Hold mode.
     bool isAudition = false;
 
     bool operator==(const NoteOn&) const noexcept = default;
@@ -25,7 +28,7 @@ struct NoteOn {
 
 struct NoteOff {
     int sample = 0;
-    int note = 57;
+    int note = kBaseKey;
     int channel = 1;
 };
 
@@ -83,6 +86,7 @@ struct RollSettings {
 
 struct EngineSettings {
     VoiceSettings voice;
+    // The pitch of the base key, as a MIDI note.
     int rootNote = 57;
     float keyTracking = 1.0f;
     float masterTuneCents = 0.0f;
