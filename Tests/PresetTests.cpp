@@ -144,16 +144,14 @@ constexpr float kInaudibleDb = -50.0f;
 
 } // namespace
 
-TEST_CASE("The bank keeps the 56 v2 names in their v2 slots", "[presets]") {
-    juce::StringArray expected;
-    fixture("v2-presets.txt").readLines(expected);
-    expected.removeEmptyStrings();
-    juce::StringArray names;
-    std::ranges::for_each(presets::factoryPresets(), [&names](const presets::FactoryPreset& preset) { names.add(preset.name); });
-    REQUIRE(expected.size() == 56);
-    REQUIRE(names.size() >= expected.size());
-    names.removeRange(expected.size(), names.size() - expected.size());
-    CHECK(names == expected);
+TEST_CASE("The bank provides 128 unique club, trance, uplifting, and psy presets", "[presets]") {
+    const auto& all = presets::factoryPresets();
+    REQUIRE(all.size() == 128);
+    CHECK(juce::String(all.front().name) == "Uplifting / Backbeat Snare");
+    std::vector<std::string> names;
+    std::ranges::transform(all, std::back_inserter(names), [](const presets::FactoryPreset& preset) { return std::string(preset.name); });
+    std::ranges::sort(names);
+    CHECK(std::ranges::adjacent_find(names) == names.end());
 }
 
 TEST_CASE("A preset holds only values that its parameters can reach", "[presets]") {

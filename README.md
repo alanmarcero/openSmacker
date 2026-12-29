@@ -19,7 +19,7 @@ The editor has three pages. `Hit` shapes the sound, `Perform` holds flams, rolls
 - Flams of 1 to 5 strokes, and host-synced rolls with accents and probability.
 - Reverse swells that land on the beat, 4x oversampled drive, a parallel compressor, a tempo echo, and a reverb with a gate that reopens on every hit.
 - A 3-band EQ with frequencies that snap to notes, and a lookahead limiter that holds every peak below `Ceiling`.
-- 84 factory presets across 13 styles: the original 56 presets in Uplifting, Rolling, Progressive, Psy, Tech, and Classic, plus 28 calibrated presets across Dubstep, House, Pop, Synthwave, World, Wood & FM, and Pre-Shifted.
+- 128 sample-calibrated factory presets across 8 styles (Uplifting, Trance, Club, Psy, Progressive, Rolling, Pre-Shifted, and Classic Trance) covering snares, toms, bells, and rims.
 - Searchable user presets with favorites in `Documents/Alan Marcero/openSmacker/Presets`, a patch library, undo and redo, A/B compare, and drag and drop of the hit as a 24-bit WAV.
 
 ## Controls

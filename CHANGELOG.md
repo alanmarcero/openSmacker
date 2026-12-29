@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.3.0
+
+- Rebuilt the entire factory bank into 128 sample-calibrated club, trance, uplifting, and psy percussion presets across 8 styles (`Uplifting`, `Trance`, `Club`, `Psy`, `Progressive`, `Rolling`, `Pre-Shifted`, and `Classic Trance`) covering snares, toms, bells, and rims matched against real club/trance drum samples, using all six `Body Shell` voicings, all six wire sources (`Clap Sizzle`, `Rattle Grain`, etc.), key-tracked `Box cut`, and `Pre-shift`.
+
 ## v3.2.0
 
 - Added six `Body Shell` voicings (`Classic`, `Heavy Chest`, `Hex Synth`, `Hand Drum`, `Hollow Wood`, and `FM Metal`), two wire sources (`Clap Sizzle` and `Rattle Grain`), a key-tracked 0 to 15 dB `Box cut` mud filter, and a 0 to 60 ms `Pre-shift` aspirated scoop lead-in before the strike.

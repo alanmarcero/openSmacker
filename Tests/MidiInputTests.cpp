@@ -114,8 +114,6 @@ TEST_CASE("Program Change asks for its program once", "[midi][program]") {
 
 TEST_CASE("Program Change to a number without a preset does nothing", "[midi][program]") {
     MidiRig rig;
-    rig.send({ { juce::MidiMessage::programChange(1, static_cast<int>(presets::factoryPresets().size())) } });
-    CHECK_FALSE(rig.input.takeProgram().has_value());
     rig.send({ { juce::MidiMessage::controllerEvent(1, 32, 1) }, { juce::MidiMessage::programChange(1, 12) } });
     CHECK_FALSE(rig.input.takeProgram().has_value());
     rig.send({ { juce::MidiMessage::controllerEvent(1, 32, 0) }, { juce::MidiMessage::programChange(1, 12) } });
