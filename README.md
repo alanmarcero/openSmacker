@@ -10,16 +10,16 @@ A tunable percussion synthesizer plugin for snares, toms, bells, and rim shots. 
 
 The editor has three pages. `Hit` shapes the sound, `Perform` holds flams, rolls, velocity, and MIDI, and `Effects` holds reverse, drive, compressor, echo, and reverb. `Advanced controls` adds the less common controls to every page.
 
-- Four drums (`Snare`, `Tom`, `Bell`, `Rim`) on pads next to a waveform of the hit as it plays, with every effect included.
+- Four drums (`Snare`, `Tom`, `Bell`, `Rim`) on pads next to a waveform of the hit as it plays, with six `Body Shell` voicings (`Classic`, `Heavy Chest`, `Hex Synth`, `Hand Drum`, `Hollow Wood`, `FM Metal`), a key-tracked `Box cut` filter (0 to 15 dB), and a 0 to 60 ms `Pre-shift` rising lead-in before the focal strike.
 - A pitch dive of up to 6 octaves, and a second, faster snap of up to 5 octaves for a harder attack. `Root` sets the pitch that C3 plays, and `Audition` and rolls play C3. `Tracking` sets how far the pitch follows the keys above and below C3. Note names follow the hosts that call MIDI note 60 "C3".
-- Four wire sources (`Snare Wires`, `White Sizzle`, `Velvet Air`, `Metallic Ring`) and four transients (`Stick`, `Mallet`, `Rimshot`, `Laser`), each with its own level and filters.
+- Six wire sources (`Snare Wires`, `White Sizzle`, `Velvet Air`, `Metallic Ring`, `Clap Sizzle`, `Rattle Grain`) and four transients (`Stick`, `Mallet`, `Rimshot`, `Laser`), each with its own level and filters.
 - Separate decay times and curves for the body and the wires, from 15 ms to 4 s until silence.
 - `Hold MIDI notes` turns the drum into an instrument with an ADSR envelope and up to 24 notes. `Mono` lets each hit stop the one before it.
 - `Freeze` renders the hit into the project and plays the recording on every key. Levels, filters, and effects stay live.
 - Flams of 1 to 5 strokes, and host-synced rolls with accents and probability.
 - Reverse swells that land on the beat, 4x oversampled drive, a parallel compressor, a tempo echo, and a reverb with a gate that reopens on every hit.
 - A 3-band EQ with frequencies that snap to notes, and a lookahead limiter that holds every peak below `Ceiling`.
-- 56 factory presets in six styles: 16 Uplifting, and 8 each in Rolling, Progressive, Psy, Tech, and Classic.
+- 84 factory presets across 13 styles: the original 56 presets in Uplifting, Rolling, Progressive, Psy, Tech, and Classic, plus 28 calibrated presets across Dubstep, House, Pop, Synthwave, World, Wood & FM, and Pre-Shifted.
 - Searchable user presets with favorites in `Documents/Alan Marcero/openSmacker/Presets`, a patch library, undo and redo, A/B compare, and drag and drop of the hit as a 24-bit WAV.
 
 ## Controls
@@ -30,10 +30,10 @@ Controls in italics appear with `Advanced controls`. Double-click a value to typ
 | --- | --- | --- |
 | Hit | MIDI playback | Hold MIDI notes, Mono, Freeze |
 | Hit | Pitch dive | Root (C0 to C6), Tracking, Dive range (0 to 6 octaves), Dive time (5 to 400 ms), *Dive curve*, *Snap range* (0 to 5 octaves), *Snap time* (0.2 to 12 ms) |
-| Hit | Body | Level, Ring, *High pass*, *Low pass* |
-| Hit | Wires | Source, Level, Tension, Width (0 to 200%), *Attack* (0 to 20 ms), *Hold* (0 to 30 ms), *High pass*, *Low pass* |
+| Hit | Body | Shell (`Classic`, `Heavy Chest`, `Hex Synth`, `Hand Drum`, `Hollow Wood`, `FM Metal`), Level, Ring, Box cut (0 to 15 dB), *High pass*, *Low pass* |
+| Hit | Wires | Source (`Snare Wires`, `White Sizzle`, `Velvet Air`, `Metallic Ring`, `Clap Sizzle`, `Rattle Grain`), Level, Tension, Width (0 to 200%), *Attack* (0 to 20 ms), *Hold* (0 to 30 ms), *High pass*, *Low pass* |
 | Hit | Transient | Source, Level, Tone (500 Hz to 14 kHz), Length (0.5 to 40 ms), Punch, *High pass*, *Low pass* |
-| Hit | Tail | Body decay, Body curve, Wire decay, Wire curve |
+| Hit | Tail | Body decay, Body curve, Wire decay, Wire curve, *Pre-shift* (0 to 60 ms) |
 | Hit | MIDI envelope | Attack, Decay, Sustain, Release (up to 20 s) |
 | Hit | Output | Low EQ (A-1 to A1), Mid EQ (A2 to A4), High EQ (A5 to A7), each +/-12 dB, Width, Output (-24 to +12 dB), Ceiling (-18 to 0 dB), Limiter, peak meter |
 | Perform | Flam | Strokes (1 to 5), Spacing (2 to 45 ms), Level, *Decay*, *Humanize*, *Width* |

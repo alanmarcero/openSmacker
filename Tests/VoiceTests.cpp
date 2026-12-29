@@ -82,6 +82,12 @@ std::vector<float> bodyOf(VoiceMode mode) {
     settings.mode = mode;
     return VoiceRig(settings).render(100.0)[kBody];
 }
+
+std::vector<float> characterBodyOf(BodyCharacter character, double noteHz = 200.0, double rate = kRate) {
+    VoiceSettings settings;
+    settings.bodyCharacter = character;
+    return VoiceRig(settings, { .noteHz = noteHz }, rate).render(140.0)[kBody];
+}
 } // namespace
 
 TEST_CASE("The body lands on the played note", "[voice][pitch]") {
@@ -451,4 +457,88 @@ TEST_CASE("Rendered stems stop when the hit is over", "[voice][freeze]") {
     settings.wireDecayMs = 100.0f;
     const auto length = static_cast<double>(renderStems(settings, {}, kRate).stems[kBody].size()) / kRate * 1000.0;
     CHECK_THAT(length, WithinAbs(102.0, 1.0));
+}
+
+TEST_CASE("All six body characters produce distinct finite audio and silence above Nyquist", "[voice][body]") {
+    const auto classic = characterBodyOf(BodyCharacter::classic);
+    const auto heavyChest = characterBodyOf(BodyCharacter::heavyChest);
+    const auto hexSynth = characterBodyOf(BodyCharacter::hexSynth);
+    const auto handDrum = characterBodyOf(BodyCharacter::handDrum);
+    const auto hollowWood = characterBodyOf(BodyCharacter::hollowWood);
+    const auto fmMetal = characterBodyOf(BodyCharacter::fmMetal);
+
+    const std::array all{ &classic, &heavyChest, &hexSynth, &handDrum, &hollowWood, &fmMetal };
+    CHECK(std::ranges::all_of(all, [](const std::vector<float>* samples) {
+        return probe::allFinite(*samples) && probe::peak(*samples) > 0.35f && probe::peak(*samples) <= 1.15f;
+    }));
+    CHECK((heavyChest != classic));
+    CHECK((hexSynth != classic));
+    CHECK((handDrum != classic));
+    CHECK((hollowWood != handDrum));
+    CHECK((fmMetal != hollowWood));
+    CHECK(probe::rms(heavyChest) > probe::rms(classic) * 1.05f);
+    CHECK(probe::brightness(hollowWood) > probe::brightness(handDrum) * 1.15f);
+
+    const std::array characters{ BodyCharacter::classic, BodyCharacter::heavyChest, BodyCharacter::hexSynth,
+                                 BodyCharacter::handDrum, BodyCharacter::hollowWood, BodyCharacter::fmMetal };
+    CHECK(std::ranges::all_of(characters, [](BodyCharacter character) {
+        return probe::peak(characterBodyOf(character, 30000.0)) == 0.0f;
+    }));
+}
+
+TEST_CASE("Body character and box cut leave loose snare wire bounce unchanged", "[voice][body][wires]") {
+    VoiceSettings base;
+    base.wireTension = 0.0f;
+    const auto classicWires = VoiceRig(base).render(120.0)[kWires];
+
+    VoiceSettings altered = base;
+    altered.bodyCharacter = BodyCharacter::fmMetal;
+    altered.bodyScoopDb = 15.0f;
+    CHECK((VoiceRig(altered).render(120.0)[kWires] == classicWires));
+}
+
+TEST_CASE("Body box cut carves the shell mud band while keeping the fundamental intact", "[voice][body]") {
+    auto settings = steadyTom();
+    settings.ring = 12.0f;
+    const Hit hit{ .noteHz = 200.0 };
+    const auto flat = VoiceRig(settings, hit).render(300.0)[kBody];
+
+    settings.bodyScoopDb = 14.0f;
+    const auto scooped = VoiceRig(settings, hit).render(300.0)[kBody];
+
+    const auto flatTail = probe::slice(flat, 20.0, 220.0, kRate);
+    const auto scoopedTail = probe::slice(scooped, 20.0, 220.0, kRate);
+    // For a 200 Hz tom, mode 2 sits at 404 Hz right inside the 380 Hz scoop band.
+    const float mudRatio = probe::toneLevel(scoopedTail, 404.0, kRate) / probe::toneLevel(flatTail, 404.0, kRate);
+    const float rootRatio = probe::toneLevel(scoopedTail, 200.0, kRate) / probe::toneLevel(flatTail, 200.0, kRate);
+    CHECK(mudRatio < 0.35f);
+    CHECK(rootRatio > 0.75f);
+}
+
+TEST_CASE("Clap sizzle and rattle grain render distinct finite stereo wire textures", "[voice][wires]") {
+    const auto clap = wiresOf(WireType::clapSizzle);
+    const auto rattle = wiresOf(WireType::rattleGrain);
+    CHECK(probe::allFinite(clap));
+    CHECK(probe::allFinite(rattle));
+    CHECK(probe::peak(clap) > 0.3f);
+    CHECK(probe::peak(rattle) > 0.3f);
+    CHECK((clap != rattle));
+    CHECK((clap != wiresOf(WireType::whiteSizzle)));
+    CHECK(probe::brightness(rattle) > probe::brightness(clap) * 1.3f);
+}
+
+TEST_CASE("Pre-shift builds a rising wire scoop before the main strike lands", "[voice][timing]") {
+    VoiceSettings settings;
+    settings.preShiftMs = 30.0f;
+    settings.bodyDecayMs = 120.0f;
+    settings.wireDecayMs = 120.0f;
+    CHECK_THAT(SmackVoice::lengthMs(settings), WithinAbs(152.0, 0.01));
+
+    const auto stems = VoiceRig(settings).render(160.0);
+    CHECK(probe::peak(probe::slice(stems[kBody], 0.0, 29.0, kRate)) == 0.0f);
+    CHECK(probe::peak(probe::slice(stems[kStrike], 0.0, 29.0, kRate)) == 0.0f);
+    CHECK(probe::rms(probe::slice(stems[kWires], 16.0, 12.0, kRate))
+          > probe::rms(probe::slice(stems[kWires], 0.0, 12.0, kRate)) * 2.5f);
+    CHECK(probe::peak(probe::slice(stems[kBody], 30.0, 20.0, kRate)) > 0.4f);
+    CHECK(probe::peak(probe::slice(stems[kStrike], 30.0, 10.0, kRate)) > 0.4f);
 }

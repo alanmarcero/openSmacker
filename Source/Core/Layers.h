@@ -10,11 +10,13 @@
 namespace opensmacker::core {
 
 enum class VoiceMode { snare = 0, tom, bell, rim };
-enum class WireType { snareWires = 0, whiteSizzle, velvetAir, metallicRing };
+enum class BodyCharacter { classic = 0, heavyChest, hexSynth, handDrum, hollowWood, fmMetal };
+enum class WireType { snareWires = 0, whiteSizzle, velvetAir, metallicRing, clapSizzle, rattleGrain };
 enum class StrikeType { stick = 0, mallet, rimshot, laser };
 
 struct VoiceSettings {
     VoiceMode mode = VoiceMode::snare;
+    BodyCharacter bodyCharacter = BodyCharacter::classic;
     float sweepOctaves = 0.6f;
     float sweepMs = 40.0f;
     float sweepShape = 0.55f;
@@ -24,6 +26,8 @@ struct VoiceSettings {
     float ring = 3.5f;
     float bodyDecayMs = 180.0f;
     float bodyShape = 0.3f;
+    float bodyScoopDb = 0.0f;
+    float preShiftMs = 0.0f;
 
     WireType wireType = WireType::snareWires;
     float wireAttackMs = 0.0f;
@@ -59,10 +63,18 @@ inline constexpr size_t kNumModes = 5;
 struct BodyVoicing {
     BodyVoicing(const VoiceSettings& settings, float velocity, bool sustained) noexcept;
 
+    BodyCharacter character = BodyCharacter::classic;
     std::array<double, kNumModes> ratios{};
     std::array<float, kNumModes> gains{};
     std::array<float, kNumModes> decayRates{};
     dsp::FallCurve curve;
+    float headGain = 0.0f;
+    float headDecayRate = 0.0f;
+    float scoopDb = 0.0f;
+    double scoopAmplitude = 1.0;
+    float overtoneLevel = 1.0f;
+    double fmRatio = 1.414;
+    float fmModIndex = 0.0f;
     bool overtonesDive = true;
     bool isSustained = false;
 };
@@ -70,13 +82,17 @@ struct BodyVoicing {
 // A fundamental and its overtones, each with its own decay.
 class BodyBank {
 public:
-    void start() noexcept { phases_.fill(0.0); }
+    void start(uint32_t seed = 1u) noexcept;
     // The overtones of a rim follow noteHz, because the hoop does not bend with the head.
     [[nodiscard]] float next(const BodyVoicing& voicing, double headHz, double noteHz, const HitClock& clock) noexcept;
     [[nodiscard]] float headMotion() const noexcept { return headMotion_; }
 
 private:
     std::array<double, kNumModes> phases_{};
+    double headPhase_ = 0.0;
+    dsp::Noise noise_;
+    dsp::Svf hexNoiseBand_;
+    dsp::Svf scoopFilter_;
     float headMotion_ = 0.0f;
 };
 
@@ -97,6 +113,9 @@ struct WireVoicing {
     float smoothing;
     double airDensityHz;
     float airGain;
+    dsp::SvfCoeffs clapLow;
+    dsp::SvfCoeffs clapHigh;
+    dsp::SvfCoeffs rattleHigh;
     std::array<size_t, kWireLinesPerSide * 2> lineDelays{};
     std::array<double, kNumMetalPartials> metalRatios{};
 };
@@ -108,12 +127,22 @@ public:
     [[nodiscard]] std::pair<float, float> next(const WireVoicing& voicing, float headMotion, double noteHz, const HitClock& clock) noexcept;
 
 private:
+    struct Bead {
+        float phase = 0.0f;
+        float rateHz = 40.0f;
+        float amp = 0.8f;
+    };
+
     std::array<dsp::Noise, 2> noise_{};
     // Equal lengths, so that they share one write index.
     std::array<std::vector<float>, kWireLinesPerSide * 2> lines_{};
     std::array<double, kNumMetalPartials * 2> phases_{};
     std::array<float, 2> tone_{};
     std::array<dsp::Svf, 2> bandLimit_{};
+    std::array<dsp::Svf, 2> clapLow_{};
+    std::array<dsp::Svf, 2> clapHigh_{};
+    std::array<dsp::Svf, 2> rattleBand_{};
+    std::array<std::array<Bead, 2>, 2> beads_{};
     size_t writeIndex_ = 0;
 };
 

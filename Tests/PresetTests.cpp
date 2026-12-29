@@ -151,6 +151,8 @@ TEST_CASE("The bank keeps the 56 v2 names in their v2 slots", "[presets]") {
     juce::StringArray names;
     std::ranges::for_each(presets::factoryPresets(), [&names](const presets::FactoryPreset& preset) { names.add(preset.name); });
     REQUIRE(expected.size() == 56);
+    REQUIRE(names.size() >= expected.size());
+    names.removeRange(expected.size(), names.size() - expected.size());
     CHECK(names == expected);
 }
 
@@ -237,8 +239,8 @@ TEST_CASE("A drum is over before the next beat and a bell before the beat after"
 TEST_CASE("Every snare rings longer than every rim", "[presets][audio]") {
     std::map<core::VoiceMode, std::vector<float>> tails;
     std::ranges::for_each(takes(), [&](const Take& take) { tails[take.drum].push_back(tailMs(take)); });
-    REQUIRE(tails[core::VoiceMode::snare].size() == 14);
-    REQUIRE(tails[core::VoiceMode::rim].size() == 14);
+    REQUIRE(tails[core::VoiceMode::snare].size() >= 14);
+    REQUIRE(tails[core::VoiceMode::rim].size() >= 14);
     CHECK(std::ranges::min(tails[core::VoiceMode::snare]) > std::ranges::max(tails[core::VoiceMode::rim]));
 }
 

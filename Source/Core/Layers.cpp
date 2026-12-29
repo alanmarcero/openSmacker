@@ -22,6 +22,16 @@ constexpr std::array<BodyTable, 4> kBodies{ {
     { { 1.0, 1.86, 2.85, 4.18, 5.90 }, { 0.8f, 0.62f, 0.46f, 0.30f, 0.16f }, { 1.0f, 0.62f, 0.44f, 0.30f, 0.20f }, 0.50f, false },
 } };
 
+constexpr BodyTable kHexSynthBody{
+    { 1.0, 3.0, 5.0, 7.0, 9.0 }, { 1.0f, -0.22f, 0.09f, -0.04f, 0.0f }, { 1.0f, 0.85f, 0.70f, 0.45f, 0.35f }, 0.62f, true
+};
+constexpr BodyTable kHandDrumBody{
+    { 1.0, 1.47, 2.09, 2.56, 3.12 }, { 1.0f, 0.48f, 0.24f, 0.12f, 0.05f }, { 1.0f, 0.72f, 0.48f, 0.30f, 0.18f }, 0.60f, true
+};
+constexpr BodyTable kHollowWoodBody{
+    { 1.0, 2.756, 5.404, 8.933, 13.34 }, { 0.76f, 0.68f, 0.38f, 0.20f, 0.09f }, { 0.58f, 0.44f, 0.24f, 0.13f, 0.08f }, 0.58f, false
+};
+
 constexpr float kDefaultRing = 3.5f;
 constexpr float kBodyOnsetMs = 0.15f;
 constexpr float kVelvetRms = 0.38f;
@@ -48,33 +58,121 @@ constexpr double kFadeWidth = 0.07;
 } // namespace
 
 BodyVoicing::BodyVoicing(const VoiceSettings& settings, float velocity, bool sustained) noexcept
-    : curve(settings.bodyShape), isSustained(sustained) {
-    const auto& table = kBodies[static_cast<size_t>(settings.mode)];
+    : character(settings.bodyCharacter),
+      curve(settings.bodyShape),
+      scoopDb(std::clamp(settings.bodyScoopDb, 0.0f, 15.0f)),
+      overtoneLevel(std::lerp(0.5f, 1.0f, std::clamp(velocity, 0.0f, 1.0f))),
+      isSustained(sustained) {
+    const auto& classicTable = kBodies[static_cast<size_t>(settings.mode)];
+    // Loose snare wires track the classic head motion even when the audible shell changes or Body Level is 0%.
+    headGain = classicTable.gains[0] * classicTable.level;
+    headDecayRate = 1.0f / std::max(1.0f, settings.bodyDecayMs);
+
+    const BodyTable* selected = &classicTable;
+    if (character == BodyCharacter::hexSynth) selected = &kHexSynthBody;
+    if (character == BodyCharacter::handDrum) selected = &kHandDrumBody;
+    if (character == BodyCharacter::hollowWood) selected = &kHollowWoodBody;
+    const auto& table = *selected;
+
     const float ringScale = std::pow(std::max(0.1f, settings.ring) / kDefaultRing, 0.6f);
-    const float overtoneLevel = std::lerp(0.5f, 1.0f, std::clamp(velocity, 0.0f, 1.0f));
+    if (scoopDb > 0.01f) scoopAmplitude = std::pow(10.0, -static_cast<double>(scoopDb) / 40.0);
+    fmRatio = 1.414 + 0.28 * static_cast<double>(ringScale);
+    fmModIndex = 3.1f * overtoneLevel;
     ratios = table.ratios;
     overtonesDive = table.overtonesDive;
     std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumModes), [&](size_t mode) {
         const bool isOvertone = mode > 0;
-        const float decayShare = std::min(1.0f, table.decays[mode] * (isOvertone ? ringScale : 1.0f));
-        gains[mode] = table.gains[mode] * table.level * (isOvertone ? overtoneLevel : 1.0f);
+        const float ringFactor = isOvertone ? ringScale : 1.0f;
+        const float decayShare = std::min(1.0f, table.decays[mode] * ringFactor);
+        const float velocityScale = isOvertone ? overtoneLevel : 1.0f;
+        float characterScale = 1.0f;
+        if (character == BodyCharacter::heavyChest) characterScale = isOvertone ? 0.72f : 1.24f;
+        gains[mode] = table.gains[mode] * table.level * velocityScale * characterScale;
         decayRates[mode] = 1.0f / std::max(1.0f, settings.bodyDecayMs * decayShare);
     });
 }
 
+void BodyBank::start(uint32_t seed) noexcept {
+    phases_.fill(0.0);
+    headPhase_ = 0.0;
+    noise_ = dsp::Noise(seed ^ 0xA5A5A5A5u);
+    hexNoiseBand_.reset();
+    scoopFilter_.reset();
+}
+
 float BodyBank::next(const BodyVoicing& voicing, double headHz, double noteHz, const HitClock& clock) noexcept {
+    const float headProgress = voicing.isSustained ? 0.0f : clock.ms * voicing.headDecayRate;
+    const float headRing = voicing.curve.at(headProgress);
+    headMotion_ = oscillate(headPhase_, clock.direction * headHz / clock.sampleRate) * headRing * voicing.headGain;
+
     const float onset = std::clamp(clock.ms / kBodyOnsetMs, 0.0f, 1.0f);
     float sum = 0.0f;
-    std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumModes), [&](size_t mode) {
-        const bool dives = mode == 0 || voicing.overtonesDive;
-        const double hz = (dives ? headHz : noteHz) * voicing.ratios[mode];
-        const float wave = oscillate(phases_[mode], clock.direction * hz / clock.sampleRate);
-        const float ringing = voicing.curve.at(voicing.isSustained ? 0.0f : clock.ms * voicing.decayRates[mode]);
-        const float partial = wave * ringing * voicing.gains[mode];
-        if (mode == 0) headMotion_ = partial;
-        sum += partial;
-    });
-    return sum * onset;
+    if (voicing.character == BodyCharacter::fmMetal) {
+        const double fmBaseHz = voicing.overtonesDive ? headHz : noteHz;
+        const double carrierCycles = clock.direction * headHz / clock.sampleRate;
+        const double modCycles = clock.direction * fmBaseHz * voicing.fmRatio / clock.sampleRate;
+        phases_[0] += carrierCycles;
+        phases_[0] -= std::floor(phases_[0]);
+        phases_[1] += modCycles;
+        phases_[1] -= std::floor(phases_[1]);
+
+        const double absCarrier = std::abs(carrierCycles);
+        const double absMod = std::abs(modCycles);
+        const double carrierFade = std::clamp((kFadeEnd - absCarrier) / kFadeWidth, 0.0, 1.0);
+        const float ampProgress = voicing.isSustained ? 0.0f : clock.ms * voicing.decayRates[0];
+        const float ringProgress = voicing.isSustained ? 0.0f : clock.ms * voicing.decayRates[1];
+        const float ampEnv = voicing.curve.at(ampProgress);
+        const float ringEnv = voicing.curve.at(ringProgress);
+        float modCap = voicing.fmModIndex;
+        if (absMod > 1.0e-6) {
+            const double sidebandRoom = std::max(0.0, kFadeEnd - absCarrier);
+            modCap = std::min(modCap, static_cast<float>(sidebandRoom / (1.5 * absMod)));
+        }
+        const double modPhase = static_cast<double>(modCap * ringEnv) * std::sin(dsp::kTwoPi * phases_[1]);
+        sum = static_cast<float>(carrierFade * std::sin(dsp::kTwoPi * phases_[0] + modPhase)) * 0.82f * ampEnv;
+    }
+    if (voicing.character != BodyCharacter::fmMetal) {
+        std::ranges::for_each(std::views::iota(size_t{ 0 }, kNumModes), [&](size_t mode) {
+            const bool dives = mode == 0 || voicing.overtonesDive;
+            const double baseHz = dives ? headHz : noteHz;
+            const double hz = baseHz * voicing.ratios[mode];
+            const float wave = oscillate(phases_[mode], clock.direction * hz / clock.sampleRate);
+            const float progress = voicing.isSustained ? 0.0f : clock.ms * voicing.decayRates[mode];
+            const float ringing = voicing.curve.at(progress);
+            sum += wave * ringing * voicing.gains[mode];
+        });
+    }
+    if (voicing.character == BodyCharacter::heavyChest) {
+        const double thirdShare = 3.0 * std::abs(headHz) / clock.sampleRate;
+        const auto satFade = static_cast<float>(std::clamp((kFadeEnd - thirdShare) / kFadeWidth, 0.0, 1.0));
+        const float saturated = std::tanh(1.55f * sum) * 0.88f;
+        sum = std::lerp(sum, saturated, satFade);
+    }
+    if (voicing.character == BodyCharacter::hexSynth) {
+        const float noiseProgress = voicing.isSustained ? 0.0f : clock.ms * voicing.decayRates[4];
+        const float noiseEnv = voicing.curve.at(noiseProgress);
+        const double carrierShare = std::abs(headHz) / clock.sampleRate;
+        const auto nyquistFade = static_cast<float>(std::clamp((kFadeEnd - carrierShare) / kFadeWidth, 0.0, 1.0));
+        if (noiseEnv > 0.0f && nyquistFade > 0.0f) {
+            const double bendHz = std::clamp(headHz * 2.7, 80.0, clock.sampleRate * 0.42);
+            hexNoiseBand_.c = dsp::svfCoeffs(dsp::FilterShape::bandPass, bendHz, 3.6, clock.sampleRate);
+            const auto rateGain = static_cast<float>(std::sqrt(clock.sampleRate / dsp::kReferenceRate));
+            sum += 0.22f * voicing.overtoneLevel * noiseEnv * nyquistFade * hexNoiseBand_.process(noise_.next()) * rateGain;
+        }
+    }
+
+    float audible = sum * onset;
+    if (voicing.scoopDb > 0.01f) {
+        if (!voicing.isSustained && headRing <= 0.0f) return 0.0f;
+        const double scoopHz = std::clamp(noteHz * 2.15, 255.0, 680.0);
+        const double g = std::tan(std::numbers::pi * std::clamp(scoopHz, 5.0, clock.sampleRate * 0.49) / clock.sampleRate);
+        const double k = 1.0 / 0.82;
+        const double a1 = 1.0 / (1.0 + g * (g + k));
+        const double a2 = g * a1;
+        scoopFilter_.c = { a1, a2, g * a2, 1.0, k * (voicing.scoopAmplitude * voicing.scoopAmplitude - 1.0), 0.0 };
+        audible = scoopFilter_.process(audible);
+    }
+    return audible;
 }
 
 WireVoicing::WireVoicing(const VoiceSettings& settings, double sampleRate) noexcept
@@ -87,7 +185,10 @@ WireVoicing::WireVoicing(const VoiceSettings& settings, double sampleRate) noexc
       rateGain(static_cast<float>(std::sqrt(sampleRate / dsp::kReferenceRate))),
       smoothing(dsp::lowPassCoefficient(kWireToneHz, sampleRate)),
       airDensityHz(std::lerp(2500.0, 9000.0, static_cast<double>(tension))),
-      airGain(kVelvetRms * std::sqrt(static_cast<float>(sampleRate / airDensityHz) * (2.0f - smoothing) / smoothing)) {
+      airGain(kVelvetRms * std::sqrt(static_cast<float>(sampleRate / airDensityHz) * (2.0f - smoothing) / smoothing)),
+      clapLow(dsp::svfCoeffs(dsp::FilterShape::bandPass, 1080.0 * (0.835 + 0.30 * static_cast<double>(tension)), 2.3, sampleRate)),
+      clapHigh(dsp::svfCoeffs(dsp::FilterShape::bandPass, 2350.0 * (0.835 + 0.30 * static_cast<double>(tension)), 2.7, sampleRate)),
+      rattleHigh(dsp::svfCoeffs(dsp::FilterShape::highPass, std::lerp(2800.0, 5400.0, static_cast<double>(tension)), 1.15, sampleRate)) {
     const double lengthScale = static_cast<double>(kLongestLineScale - 0.56f * tension) * sampleRate / dsp::kReferenceRate;
     std::ranges::transform(kWireLines, lineDelays.begin(), [lengthScale](double length) {
         return static_cast<size_t>(std::max(1L, std::lround(length * lengthScale)));
@@ -109,6 +210,11 @@ void WireSource::start(uint32_t seed) noexcept {
     noise_ = { dsp::Noise(seed), dsp::Noise(seed * 0x9E3779B1u + 0x7F4A7C15u) };
     std::ranges::for_each(lines_, [](std::vector<float>& line) { std::ranges::fill(line, 0.0f); });
     std::ranges::for_each(bandLimit_, [](dsp::Svf& filter) { filter.reset(); });
+    std::ranges::for_each(clapLow_, [](dsp::Svf& filter) { filter.reset(); });
+    std::ranges::for_each(clapHigh_, [](dsp::Svf& filter) { filter.reset(); });
+    std::ranges::for_each(rattleBand_, [](dsp::Svf& filter) { filter.reset(); });
+    beads_[0] = { Bead{ 1.0f, 34.0f, 0.9f }, Bead{ 0.47f, 61.0f, 0.75f } };
+    beads_[1] = { Bead{ 0.73f, 46.0f, 0.85f }, Bead{ 0.21f, 74.0f, 0.7f } };
     phases_.fill(0.0);
     tone_.fill(0.0f);
     writeIndex_ = 0;
@@ -153,6 +259,35 @@ std::pair<float, float> WireSource::next(const WireVoicing& voicing, float headM
                     return sum + oscillate(phases_[side * kNumMetalPartials + partial], hz / clock.sampleRate);
                 });
                 sides[side] = 0.56f * std::tanh(0.75f * ring) + 0.08f * noise_[side].next() * voicing.rateGain;
+                return;
+            }
+            case WireType::clapSizzle: {
+                clapLow_[side].c = voicing.clapLow;
+                clapHigh_[side].c = voicing.clapHigh;
+                const float clipped = std::tanh(2.1f * noise_[side].next()) * voicing.rateGain;
+                tone_[side] += voicing.smoothing * (clipped - tone_[side]);
+                const float palm = 1.55f * clapLow_[side].process(clipped) + 1.45f * clapHigh_[side].process(clipped);
+                const float airSheen = (0.24f + 0.22f * voicing.tension) * (clipped - tone_[side]);
+                sides[side] = palm + airSheen;
+                return;
+            }
+            case WireType::rattleGrain: {
+                rattleBand_[side].c = voicing.rattleHigh;
+                const float minHz = std::lerp(22.0f, 45.0f, voicing.tension);
+                const float spanHz = std::lerp(26.0f, 40.0f, voicing.tension);
+                float burst = 0.0f;
+                std::ranges::for_each(beads_[side], [&](Bead& bead) {
+                    bead.phase += bead.rateHz / static_cast<float>(clock.sampleRate);
+                    if (bead.phase >= 1.0f) {
+                        bead.phase -= std::floor(bead.phase);
+                        bead.rateHz = minHz + spanHz * (0.5f * (noise_[side].next() + 1.0f));
+                        bead.amp = 0.45f + 0.55f * (0.5f * (noise_[side].next() + 1.0f));
+                    }
+                    const float attack = std::min(1.0f, bead.phase * 8.0f);
+                    burst += bead.amp * attack * std::exp(-6.5f * bead.phase);
+                });
+                const float sizzle = rattleBand_[side].process(std::tanh(1.9f * noise_[side].next())) * voicing.rateGain;
+                sides[side] = 0.85f * sizzle * (0.10f + 1.35f * burst);
                 return;
             }
         }

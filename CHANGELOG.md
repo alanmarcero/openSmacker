@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.2.0
+
+- Added six `Body Shell` voicings (`Classic`, `Heavy Chest`, `Hex Synth`, `Hand Drum`, `Hollow Wood`, and `FM Metal`), two wire sources (`Clap Sizzle` and `Rattle Grain`), a key-tracked 0 to 15 dB `Box cut` mud filter, and a 0 to 60 ms `Pre-shift` aspirated scoop lead-in before the strike.
+- Expanded the factory preset bank from 56 to 84 presets across `Dubstep`, `House`, `Pop`, `Synthwave`, `World`, `Wood & FM`, and `Pre-Shifted` categories while preserving slots 0-55 in order.
+
 ## v3.1.0
 
 - C3 (MIDI note 60) now plays each preset's own pitch. Before, a preset sounded as designed only on its `Root` key, which is anywhere from E1 to D5, so C3 played most presets higher or lower than designed. Other keys move the pitch by their distance from C3, times `Tracking`.

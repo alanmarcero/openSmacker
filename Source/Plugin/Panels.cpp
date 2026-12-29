@@ -182,7 +182,7 @@ void Page::resized() {
 
 std::unique_ptr<Page> makeHitPage(OpenSmackerProcessor& processor) {
     const auto card = [&processor](CardSpec spec) { return std::make_unique<Card>(processor, std::move(spec)); };
-    auto page = std::make_unique<Page>(544, 800);
+    auto page = std::make_unique<Page>(544, 840);
 
     page->addRow(108,
         makeStage(processor, { params::kVoiceMode, "Drum", "Choose the drum. It sets the partials of the body.", { kNotFrozen } }),
@@ -203,6 +203,8 @@ std::unique_ptr<Page> makeHitPage(OpenSmackerProcessor& processor) {
         card({ "Body", theme::kMint, {
             { { params::kBodyLevel, "Level", "Level of the drum head. At 0% it still moves loose snare wires." },
               { params::kBodyRing, "Ring", "How long the overtones of the drum ring.", { kNotFrozen, kOneShot, kHasBody } } },
+            { { params::kBodyCharacter, "Shell", "Choose the resonator of the drum body.", { kNotFrozen, kHasBody }, kAdvanced },
+              { params::kBodyScoop, "Box cut", "Carve low-mid boxiness out of the drum body.", { kNotFrozen, kHasBody }, kAdvanced } },
             { { params::kBodyHighPass, "High pass", "Cut the body below this frequency.", { kHasBody }, kAdvanced },
               { params::kBodyLowPass, "Low pass", "Cut the body above this frequency.", { kHasBody }, kAdvanced } } } }),
         card({ "Wires", theme::kCyan, {
@@ -226,7 +228,8 @@ std::unique_ptr<Page> makeHitPage(OpenSmackerProcessor& processor) {
               { params::kClickLowPass, "Low pass", "Cut the strike above this frequency.", { kHasTransient }, kAdvanced } } } }),
         card({ "Tail", theme::kMint, {
             { { params::kBodyDecay, "Body decay", "Time until the drum head is silent.", { kNotFrozen, kOneShot } },
-              { params::kBodyShape, "Body curve", "Higher values fade faster at the start.", { kNotFrozen, kOneShot } } },
+              { params::kBodyShape, "Body curve", "Higher values fade faster at the start.", { kNotFrozen, kOneShot } },
+              { params::kPreShift, "Pre-shift", "Pull wire air in before the main strike lands.", { kNotFrozen, kOneShot }, kAdvanced } },
             { { params::kWireDecay, "Wire decay", "Time until the wires are silent.", { kNotFrozen, kOneShot, kHasWires }, false, theme::kCyan },
               { params::kWireShape, "Wire curve", "Higher values fade faster at the start.", { kNotFrozen, kOneShot, kHasWires }, false, theme::kCyan } } },
             Header::top, [](Routing r) { return r.displayValue(params::kAmpEnabled) < 0.5f; } }),

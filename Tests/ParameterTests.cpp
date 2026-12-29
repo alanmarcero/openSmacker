@@ -34,7 +34,8 @@ namespace {
     const auto& voice = settings.voice;
     const auto& effects = settings.effects;
     std::vector<double> fields{
-        static_cast<double>(voice.mode), voice.sweepOctaves, voice.sweepMs, voice.sweepShape, voice.snapOctaves, voice.snapMs, voice.ring,
+        static_cast<double>(voice.mode), static_cast<double>(voice.bodyCharacter), voice.bodyScoopDb, voice.preShiftMs,
+        voice.sweepOctaves, voice.sweepMs, voice.sweepShape, voice.snapOctaves, voice.snapMs, voice.ring,
         voice.bodyDecayMs, voice.bodyShape, static_cast<double>(voice.wireType), voice.wireAttackMs, voice.wireHoldMs, voice.wireDecayMs,
         voice.wireShape, voice.wireTension, voice.wireWidth, static_cast<double>(voice.strikeType), voice.strikeHz, voice.strikeMs,
         voice.punch, voice.ampAttackMs, voice.ampDecayMs, voice.ampSustain, voice.ampReleaseMs, static_cast<double>(settings.rootNote),
@@ -104,8 +105,9 @@ TEST_CASE("A parameter kept from v2 maps every host position to the same value",
         });
         if (!isSame) changed.add(old.id);
     });
+    // Wire Source kept its four v2 indices and appended two new choices.
     CHECK(kept.size() == 64);
-    CHECK(changed.joinIntoString(", ") == "");
+    CHECK(changed.joinIntoString(", ") == params::kWireType);
 }
 
 TEST_CASE("Audio Units see parameters that v3 added as newer than the kept ones", "[parameters][legacy]") {
@@ -572,4 +574,22 @@ TEST_CASE("Reset to default clears a controller override even when the host is a
     const auto zeroItem = itemNamed(*itemNamed(rig.routing.menu(params::kOutput), "Value").subMenu, "0.0 dB");
     rig.routing.choose(params::kOutput, zeroItem.itemID);
     CHECK_THAT(hostValue(rig.state, params::kOutput), WithinAbs(0.0, 0.001));
+}
+
+TEST_CASE("Body shell, box cut, pre-shift and expanded wire sources map to engine settings", "[parameters][engine]") {
+    ParameterRig rig;
+    CHECK(parameterIn(rig.state, params::kBodyCharacter).getAllValueStrings()
+          == juce::StringArray({ "Classic", "Heavy Chest", "Hex Synth", "Hand Drum", "Hollow Wood", "FM Metal" }));
+    CHECK(parameterIn(rig.state, params::kWireType).getAllValueStrings()
+          == juce::StringArray({ "Snare Wires", "White Sizzle", "Velvet Air", "Metallic Ring", "Clap Sizzle", "Rattle Grain" }));
+
+    setValue(rig.state, params::kBodyCharacter, 2.0f);
+    setValue(rig.state, params::kBodyScoop, 9.5f);
+    setValue(rig.state, params::kPreShift, 24.0f);
+    setValue(rig.state, params::kWireType, 5.0f);
+    const auto settings = engineSettings(rig.state);
+    CHECK(settings.voice.bodyCharacter == core::BodyCharacter::hexSynth);
+    CHECK_THAT(settings.voice.bodyScoopDb, WithinAbs(9.5, 0.05));
+    CHECK_THAT(settings.voice.preShiftMs, WithinAbs(24.0, 0.05));
+    CHECK(settings.voice.wireType == core::WireType::rattleGrain);
 }

@@ -19,12 +19,15 @@ inline constexpr const char* kSweepShape = "sweep_shape";
 inline constexpr const char* kSnapOctaves = "snap_octaves";
 inline constexpr const char* kSnapMs = "snap_ms";
 
+inline constexpr const char* kBodyCharacter = "body_character";
 inline constexpr const char* kBodyRing = "tone_q";
 inline constexpr const char* kBodyDecay = "body_decay_ms";
 inline constexpr const char* kBodyShape = "tone_shape";
+inline constexpr const char* kBodyScoop = "body_scoop";
 inline constexpr const char* kBodyLevel = "tone_level";
 inline constexpr const char* kBodyHighPass = "body_hpf";
 inline constexpr const char* kBodyLowPass = "body_lpf";
+inline constexpr const char* kPreShift = "pre_shift_ms";
 
 inline constexpr const char* kWireType = "noise_type";
 inline constexpr const char* kWireAttack = "noise_attack";

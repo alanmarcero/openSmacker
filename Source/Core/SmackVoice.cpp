@@ -27,7 +27,7 @@ void SmackVoice::reset() noexcept { active_ = false; }
 
 void SmackVoice::start(const VoiceSettings& settings, const Hit& hit) noexcept {
     hit_ = hit;
-    body_.start();
+    body_.start(hit.seed);
     wires_.start(hit.seed);
     strike_.start(hit.seed);
     amp_.start();
@@ -58,7 +58,8 @@ int SmackVoice::samplesUntilStrike() const noexcept {
 }
 
 float SmackVoice::lengthMs(const VoiceSettings& settings) noexcept {
-    return std::max({ settings.bodyDecayMs, settings.wireAttackMs + settings.wireHoldMs + settings.wireDecayMs, settings.strikeMs });
+    return std::max(0.0f, settings.preShiftMs)
+        + std::max({ settings.bodyDecayMs, settings.wireAttackMs + settings.wireHoldMs + settings.wireDecayMs, settings.strikeMs });
 }
 
 double SmackVoice::remainingSeconds(const VoiceSettings& settings) const noexcept {
@@ -80,8 +81,12 @@ void SmackVoice::render(const VoiceSettings& settings, const Performance& perfor
     const double msPerSample = 1000.0 / sampleRate_;
     const float chokeStep = static_cast<float>(msPerSample) / kChokeMs;
     const std::array<float, 2> pan{ 1.0f - std::max(0.0f, hit_.pan), 1.0f + std::min(0.0f, hit_.pan) };
+    const float requestedPreShift = std::max(0.0f, settings.preShiftMs);
+    const bool hasPreShift = !hit_.frozen && !hit_.held && hit_.reverseSamples <= 0 && requestedPreShift > 0.0f;
+    const float preShift = hasPreShift ? requestedPreShift : 0.0f;
     const float graceRate = hit_.graceMs > 0.0f ? 1.0f / hit_.graceMs : 0.0f;
-    const float graceEndMs = hit_.graceMs > 0.0f ? hit_.graceMs * kGraceTimeConstants : kNever;
+    const float graceSpanMs = preShift + hit_.graceMs * kGraceTimeConstants;
+    const float graceEndMs = hit_.graceMs > 0.0f ? graceSpanMs : kNever;
     const FrozenHit& frozen = performance.frozen != nullptr ? *performance.frozen : kNothingFrozen;
     const size_t frozenFrames = frozen.stems.front().size();
     const auto frozenMs = static_cast<float>(static_cast<double>(frozenFrames) * 1000.0 / frozen.sampleRate);
@@ -98,7 +103,8 @@ void SmackVoice::render(const VoiceSettings& settings, const Performance& perfor
         const bool reversing = hit_.reverseSamples > 0;
         const auto age = static_cast<double>(age_);
         const double hitSample = reversing ? hit_.reverseSamples - 1 : age;
-        clock.ms = static_cast<float>(hitSample * msPerSample);
+        const auto elapsedMs = static_cast<float>(hitSample * msPerSample);
+        clock.ms = std::max(0.0f, elapsedMs - preShift);
 
         std::array<float, kNumStems> frame{};
         if (hit_.frozen) {
@@ -110,7 +116,15 @@ void SmackVoice::render(const VoiceSettings& settings, const Performance& perfor
                 return std::lerp(stem[first], stem[first + 1], blend);
             });
         }
-        if (!hit_.frozen) {
+        const bool inPreShift = hasPreShift && elapsedMs < preShift;
+        if (!hit_.frozen && inPreShift) {
+            const HitClock scoopClock{ sampleRate_, elapsedMs, 1.0 };
+            const float rise = std::sin(0.5f * std::numbers::pi_v<float> * (elapsedMs / preShift));
+            const float scoopLevel = 0.62f * rise * rise;
+            const auto [wireLeft, wireRight] = wires_.next(wireVoicing, 0.0f, noteHz, scoopClock);
+            frame = { 0.0f, 0.0f, wireLeft * scoopLevel, wireRight * scoopLevel, 0.0f, 0.0f };
+        }
+        if (!hit_.frozen && !inPreShift) {
             const float dive = settings.sweepOctaves * sweepCurve.at(clock.ms / std::max(0.1f, settings.sweepMs))
                 + settings.snapOctaves * snapCurve.at(clock.ms / std::max(0.1f, settings.snapMs));
             const double headHz = noteHz * std::exp2(static_cast<double>(std::clamp(dive, 0.0f, kMaxDiveOctaves)));
