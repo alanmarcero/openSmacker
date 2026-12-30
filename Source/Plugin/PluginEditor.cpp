@@ -272,16 +272,21 @@ juce::String OpenSmackerEditor::controlAt(const juce::Component* component) cons
 }
 
 void OpenSmackerEditor::describe(juce::Component* hovered) {
+    const auto& routing = processor_.routing();
+    if (routing.isLearning()) {
+        hoverInfoBar_.setInfo(routing.learningDisplayName(), {}, -1, false, true,
+                              "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        return;
+    }
     auto* client = dynamic_cast<juce::TooltipClient*>(hovered);
     if (client == nullptr) {
         hoverInfoBar_.clearInfo();
         return;
     }
     const auto id = controlAt(hovered);
-    const auto& routing = processor_.routing();
     if (const auto* parameter = processor_.parameters.getParameter(id)) {
         const auto value = parameter->getText(parameter->convertTo0to1(routing.displayValue(id)), 48);
-        hoverInfoBar_.setInfo(parameter->getName(64), value, routing.assignment(id), routing.isLocked(id), false, client->getTooltip());
+        hoverInfoBar_.setInfo(parameter->getName(64), value, routing.assignment(id), routing.isLocked(id), routing.isLearning(id), client->getTooltip());
         return;
     }
     // The text of a menu is a component without a title.
@@ -289,7 +294,7 @@ void OpenSmackerEditor::describe(juce::Component* hovered) {
         describe(hovered->getParentComponent());
         return;
     }
-    hoverInfoBar_.setInfo(hovered->getTitle(), {}, routing.assignment(id), false, false, client->getTooltip());
+    hoverInfoBar_.setInfo(hovered->getTitle(), {}, routing.assignment(id), false, routing.isLearning(id), client->getTooltip());
 }
 
 void OpenSmackerEditor::toggleOverlay(juce::Component& overlay) {

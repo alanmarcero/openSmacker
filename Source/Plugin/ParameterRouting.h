@@ -33,6 +33,12 @@ public:
     void assignCc(const juce::String& id, int cc);
     [[nodiscard]] int assignment(const juce::String& id) const;
     [[nodiscard]] std::bitset<128> assignedControllers() const noexcept;
+    void startLearn(const juce::String& id, juce::Component* anchor = nullptr);
+    void cancelLearn();
+    [[nodiscard]] bool isLearning() const noexcept;
+    [[nodiscard]] bool isLearning(const juce::String& id) const noexcept;
+    [[nodiscard]] juce::String learningDisplayName() const;
+    bool flushHostNotification();
     bool applyCc(int controller, int value) noexcept;
     void clearPerformance() noexcept;
 
@@ -44,7 +50,7 @@ public:
     // Empty for an ID that is neither a parameter nor a button.
     [[nodiscard]] juce::PopupMenu menu(const juce::String& id) const;
     // Item 0 is a menu that closed without a pick.
-    void choose(const juce::String& id, int item);
+    void choose(const juce::String& id, int item, juce::Component* anchor = nullptr);
     void showMenu(const juce::String& id, juce::Component& target);
     // A list of every parameter and button, which opens their menus.
     void showList(juce::Component& target);
@@ -75,10 +81,20 @@ private:
     [[nodiscard]] std::atomic<int>* findCc(const juce::String& id) const;
     void parameterValueChanged(int index, float normalised) override;
     void parameterGestureChanged(int, bool) override {}
+    class LearnBanner;
+    void ensureLearnBanner(juce::Component* anchor);
+    bool consumeLearned(juce::String& outName, int& outCc);
 
     juce::AudioProcessor& processor_;
     std::vector<std::unique_ptr<Entry>> entries_;
     std::vector<std::unique_ptr<Action>> actions_;
     // Indices into actions_.
     suite::SpscRing<size_t, 256> pressed_;
+    std::atomic<int> learnParamIndex_{ -1 };
+    std::atomic<int> learnActionIndex_{ -1 };
+    std::atomic<int> lastLearnedParamIndex_{ -1 };
+    std::atomic<int> lastLearnedActionIndex_{ -1 };
+    std::atomic<int> lastLearnedCc_{ -1 };
+    std::atomic<bool> learnHostDirty_{ false };
+    std::unique_ptr<LearnBanner> learnBanner_;
 };

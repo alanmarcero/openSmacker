@@ -62,11 +62,12 @@ std::span<const core::InputEvent> MidiInput::translate(const juce::MidiBuffer& m
 
         const int value = message.getControllerValue();
         const bool isAssigned = assigned[static_cast<size_t>(controller)];
-        if (controller == 0 && !isAssigned) {
+        const bool isLearning = routing.isLearning();
+        if (controller == 0 && !isAssigned && !isLearning) {
             bankMsb_ = value;
             return;
         }
-        if (controller == 32 && !isAssigned) {
+        if (controller == 32 && !isAssigned && !isLearning) {
             bankLsb_ = value;
             return;
         }

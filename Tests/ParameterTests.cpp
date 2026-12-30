@@ -321,24 +321,62 @@ TEST_CASE("Assigned controllers include those of buttons", "[routing]") {
     CHECK(rig.routing.assignedControllers()[36]);
 }
 
-TEST_CASE("The menu of a control has a lock, the controllers, its values and a reset", "[routing][menu]") {
+TEST_CASE("The menu of a control has a lock, MIDI Learn, the controllers, its values and a reset", "[routing][menu]") {
     RoutingRig rig;
     const auto items = itemsOf(rig.routing.menu(params::kVoiceMode), false);
-    REQUIRE(items.size() == 4);
+    REQUIRE(items.size() == 5);
     CHECK(items[0].text == "Lock Param");
-    CHECK(items[1].text == "MIDI CC");
-    CHECK(items[1].subMenu->getNumItems() == 129);
-    CHECK(items[2].text == "Value");
-    CHECK(items[2].subMenu->getNumItems() == 4);
-    CHECK(items[3].text == "Reset to default");
+    CHECK(items[1].text == "MIDI Learn");
+    CHECK(items[2].text == "MIDI CC");
+    CHECK(items[2].subMenu->getNumItems() == 130);
+    CHECK(items[3].text == "Value");
+    CHECK(items[3].subMenu->getNumItems() == 4);
+    CHECK(items[4].text == "Reset to default");
 }
 
-TEST_CASE("The menu of a button has the controllers", "[routing][menu]") {
+TEST_CASE("The menu of a button has MIDI Learn and the controllers", "[routing][menu]") {
     RoutingRig rig;
     const auto menu = rig.routing.menu("panic");
-    CHECK(menu.getNumItems() == 129);
+    CHECK(menu.getNumItems() == 130);
     rig.routing.choose("panic", itemNamed(menu, "CC 36").itemID);
     CHECK(rig.routing.assignment("panic") == 36);
+}
+
+TEST_CASE("MIDI Learn binds any control or button to incoming MIDI CC and ignores channel mode CCs", "[routing][midi-learn]") {
+    RoutingRig rig;
+    ProjectListener listener;
+    rig.host.addListener(&listener);
+
+    rig.routing.choose(params::kBodyLevel, itemNamed(rig.routing.menu(params::kBodyLevel), "MIDI Learn").itemID);
+    CHECK(rig.routing.isLearning(params::kBodyLevel));
+    CHECK(itemNamed(rig.routing.menu(params::kBodyLevel), "Cancel MIDI Learn").isTicked);
+
+    // CC 123 (All Notes Off) must not hijack MIDI Learn.
+    CHECK_FALSE(rig.routing.applyCc(123, 0));
+    CHECK(rig.routing.isLearning(params::kBodyLevel));
+    CHECK(rig.routing.assignment(params::kBodyLevel) == ParameterRouting::kUnassigned);
+
+    // First CC 0-119 binds and applies immediately.
+    CHECK(rig.routing.applyCc(74, 127));
+    CHECK_FALSE(rig.routing.isLearning());
+    CHECK(rig.routing.assignment(params::kBodyLevel) == 74);
+    CHECK(rig.routing.flushHostNotification());
+    CHECK(listener.projectChanges == 1);
+
+    // MIDI Unlearn appears when assigned and clears the binding.
+    rig.routing.choose(params::kBodyLevel, itemNamed(rig.routing.menu(params::kBodyLevel), "MIDI Unlearn (CC 74)").itemID);
+    CHECK(rig.routing.assignment(params::kBodyLevel) == ParameterRouting::kUnassigned);
+    CHECK(listener.projectChanges == 2);
+
+    // Action buttons also support MIDI Learn.
+    rig.routing.choose("panic", itemNamed(rig.routing.menu("panic"), "MIDI Learn").itemID);
+    CHECK(rig.routing.isLearning("panic"));
+    rig.routing.captureActionCc(22, 127);
+    CHECK_FALSE(rig.routing.isLearning());
+    CHECK(rig.routing.assignment("panic") == 22);
+    CHECK(rig.routing.flushHostNotification());
+    CHECK(listener.projectChanges == 3);
+    rig.host.removeListener(&listener);
 }
 
 TEST_CASE("What is neither a control nor a button has no menu", "[routing][menu]") {
